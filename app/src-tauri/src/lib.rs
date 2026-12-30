@@ -364,9 +364,8 @@ fn show_connection(app: &AppHandle, state: &EarbudState) {
     }
 }
 
-fn window_title(state: &EarbudState) -> String {
-    let name = if state.connected { state.model.label() } else { "Soundcore" };
-    format!("{name} Control")
+fn window_title(_state: &EarbudState) -> String {
+    "Soundcore Control".to_string()
 }
 
 fn tray_tooltip(state: &EarbudState) -> String {
@@ -526,16 +525,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn title_names_the_connected_model() {
+    fn title_is_always_soundcore_control() {
         let mut state = EarbudState {
             model: protocol::Model::R60iNc,
             ..EarbudState::default()
         };
         assert_eq!(window_title(&state), "Soundcore Control");
         state.connected = true;
-        assert_eq!(window_title(&state), "R60i NC Control");
+        assert_eq!(window_title(&state), "Soundcore Control");
         state.model = protocol::Model::Liberty4Nc;
-        assert_eq!(window_title(&state), "Liberty 4 NC Control");
+        assert_eq!(window_title(&state), "Soundcore Control");
     }
 
     #[test]

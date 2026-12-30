@@ -2,7 +2,7 @@ use serde::Serialize;
 use std::process::Command;
 
 const RELEASES_API_URL: &str =
-    "https://api.github.com/repos/ShehabMkk/soundcore-liberty-4-nc-windows/releases/latest";
+    "https://api.github.com/repos/ShehabMkk/soundcore-control/releases/latest";
 
 #[derive(Debug, Clone, Serialize)]
 pub struct UpdateInfo {
@@ -74,7 +74,7 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
     let latest_version = tag.trim_start_matches('v').trim_start_matches('V').to_string();
     let release_url = json["html_url"]
         .as_str()
-        .unwrap_or("https://github.com/ShehabMkk/soundcore-liberty-4-nc-windows/releases/latest")
+        .unwrap_or("https://github.com/ShehabMkk/soundcore-control/releases/latest")
         .to_string();
     let release_notes = json["body"].as_str().unwrap_or("").to_string();
 
@@ -101,7 +101,9 @@ pub fn check_for_updates() -> Result<UpdateInfo, String> {
 }
 
 pub fn open_release_url(url: &str) -> Result<(), String> {
-    if !url.starts_with("https://github.com/ShehabMkk/soundcore-liberty-4-nc-windows/") {
+    if !url.starts_with("https://github.com/ShehabMkk/soundcore-control/")
+        && !url.starts_with("https://github.com/ShehabMkk/soundcore-liberty-4-nc-windows/")
+    {
         return Err("Refusing to open untrusted URL".to_string());
     }
 
