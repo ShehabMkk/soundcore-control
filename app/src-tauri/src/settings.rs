@@ -77,17 +77,19 @@ fn is_windows_autostart_enabled() -> bool {
     use std::os::windows::process::CommandExt;
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
-            "/v",
-            "Liberty4NCControl",
-        ])
-        .creation_flags(CREATE_NO_WINDOW)
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+    for name in ["SoundcoreControl", "Liberty4NCControl"] {
+        let ok = Command::new("reg")
+            .args(["query", RUN_KEY, "/v", name])
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false);
+        if ok {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(not(windows))]
@@ -101,7 +103,14 @@ fn set_windows_autostart(enabled: bool, start_minimized: bool) -> Result<(), Str
     use std::process::Command;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-    const VALUE_NAME: &str = "Liberty4NCControl";
+    const VALUE_NAME: &str = "SoundcoreControl";
+    const LEGACY_VALUE_NAME: &str = "Liberty4NCControl";
+
+    // Clean up legacy startup entry from v0.1/v0.2.1
+    let _ = Command::new("reg")
+        .args(["delete", RUN_KEY, "/v", LEGACY_VALUE_NAME, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output();
 
     if enabled {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;

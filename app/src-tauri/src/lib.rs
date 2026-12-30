@@ -511,7 +511,7 @@ pub fn run() {
             open_release_url,
         ])
         .build(tauri::generate_context!())
-        .expect("error while running Liberty 4 NC Control Center")
+        .expect("error while running Soundcore Control")
         .run(|_app, _event| {
             // Clicking the Dock icon brings back a window that was closed to the menu bar.
             #[cfg(target_os = "macos")]
