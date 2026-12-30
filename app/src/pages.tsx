@@ -378,7 +378,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.2.2"}
+                : "Current version v0.2.3"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -401,6 +401,31 @@ export function SettingsPage({ e }: { e: Earbuds }) {
           </button>
         </div>
       </div>
+      {windows && (
+        <div className="option">
+          <div>
+            <h3>Windows LDAC A2DP driver</h3>
+            <p>
+              {driver.driver_installed
+                ? "Installed and running (l4nc_a2dp.sys)"
+                : "Optional kernel driver (requires Administrator & Test Signing Mode)"}
+            </p>
+          </div>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button
+              type="button"
+              className="quiet"
+              onClick={() =>
+                void invoke("run_driver_installer", {
+                  action: driver.driver_installed ? "Uninstall" : "Install",
+                }).catch((err) => setUpdateError(String(err)))
+              }
+            >
+              {driver.driver_installed ? "Uninstall driver" : "Install LDAC driver"}
+            </button>
+          </div>
+        </div>
+      )}
       <header>
         <h3>About your {headphones ? "headphones" : "earbuds"}</h3>
         {earbuds.connected && (

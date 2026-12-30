@@ -321,6 +321,47 @@ fn open_release_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+fn run_driver_installer(app: AppHandle, action: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let action_arg = if action == "Uninstall" { "Uninstall" } else { "Install" };
+        let res_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|e| format!("Could not locate app resources: {e}"))?;
+        let script = res_dir.join("driver").join("install_ldac_driver.ps1");
+        if !script.exists() {
+            return Err(format!(
+                "Driver installer script not found at {}",
+                script.display()
+            ));
+        }
+
+        // Launch PowerShell with UAC RunAs elevation
+        let ps_arg = format!(
+            "Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"','-Action','{}')",
+            script.display(),
+            action_arg
+        );
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_arg])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch UAC driver installer: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, action);
+        Err("LDAC kernel driver is Windows-only".to_string())
+    }
+}
+
+#[tauri::command]
 fn open_main_window(app: AppHandle) {
     panel::hide(&app);
     show_main_window(&app);
@@ -521,6 +562,7 @@ pub fn run() {
             resize_panel,
             check_for_updates,
             open_release_url,
+            run_driver_installer,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Soundcore Control")

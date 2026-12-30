@@ -1,6 +1,6 @@
 [package]
 name = "l4nc-control-center"
-version = "0.2.2"
+version = "0.2.3"
 description = "Soundcore Control Center & Windows LDAC Driver"
 authors = ["Shehab"]
 edition = "2021"
