@@ -216,6 +216,88 @@ bool UsbHciReadAcl(USB_HCI_CTX* ctx, uint16_t* outCid, uint8_t* outPayload, uint
     return true;
 }
 
+static void GetLinkKeyFilePath(char* outPath, size_t maxLen)
+{
+    char appData[MAX_PATH] = { 0 };
+    DWORD n = GetEnvironmentVariableA("APPDATA", appData, MAX_PATH);
+    if (n > 0 && n < MAX_PATH - 64) {
+        char dir[MAX_PATH];
+        snprintf(dir, sizeof(dir), "%s\\Liberty4NCControl", appData);
+        CreateDirectoryA(dir, NULL);
+        snprintf(outPath, maxLen, "%s\\dongle_linkkey.bin", dir);
+    } else {
+        snprintf(outPath, maxLen, "dongle_linkkey.bin");
+    }
+}
+
+static bool LoadLinkKey(const uint8_t bdAddrLsb[6], uint8_t outKey[16])
+{
+    char path[MAX_PATH];
+    GetLinkKeyFilePath(path, sizeof(path));
+    FILE* f = NULL;
+    if (fopen_s(&f, path, "rb") != 0 || !f) return false;
+    uint8_t rec[22];
+    bool found = false;
+    while (fread(rec, 1, 22, f) == 22) {
+        if (memcmp(rec, bdAddrLsb, 6) == 0) {
+            memcpy(outKey, rec + 6, 16);
+            found = true;
+            break;
+        }
+    }
+    fclose(f);
+    return found;
+}
+
+static void SaveLinkKey(const uint8_t bdAddrLsb[6], const uint8_t key[16])
+{
+    char path[MAX_PATH];
+    GetLinkKeyFilePath(path, sizeof(path));
+    FILE* f = NULL;
+    if (fopen_s(&f, path, "wb") == 0 && f) {
+        fwrite(bdAddrLsb, 1, 6, f);
+        fwrite(key, 1, 16, f);
+        fclose(f);
+        fprintf(stderr, "[HCI] Saved Bluetooth Link Key for future auto-reconnect.\n");
+    }
+}
+
+static void HandlePairingEvent(USB_HCI_CTX* ctx, const uint8_t* evt, ULONG n)
+{
+    if (n < 2) return;
+    uint8_t code = evt[0];
+
+    if (code == 0x17 && n >= 8) {
+        /* Link Key Request */
+        uint8_t key[16];
+        if (LoadLinkKey(evt + 2, key)) {
+            uint8_t reply[22];
+            memcpy(reply, evt + 2, 6);
+            memcpy(reply + 6, key, 16);
+            UsbHciSendCmd(ctx, 0x040B, reply, 22);
+            fprintf(stderr, "[HCI] Supplied saved Link Key.\n");
+        } else {
+            UsbHciSendCmd(ctx, 0x040C, evt + 2, 6);
+            fprintf(stderr, "[HCI] No saved Link Key -> starting SSP pairing...\n");
+        }
+    } else if (code == 0x31 && n >= 8) {
+        /* IO Capability Request -> Just-Works (NoInputNoOutput) */
+        uint8_t reply[9];
+        memcpy(reply, evt + 2, 6);
+        reply[6] = 0x03; /* NoInputNoOutput */
+        reply[7] = 0x00; /* OOB data not present */
+        reply[8] = 0x04; /* Dedicated Bonding, MITM not required */
+        UsbHciSendCmd(ctx, 0x042B, reply, 9);
+    } else if (code == 0x33 && n >= 8) {
+        /* User Confirmation Request -> Auto-Accept */
+        UsbHciSendCmd(ctx, 0x042C, evt + 2, 6);
+        fprintf(stderr, "[HCI] Auto-accepted SSP pairing confirmation.\n");
+    } else if (code == 0x18 && n >= 24) {
+        /* Link Key Notification -> Persist Link Key */
+        SaveLinkKey(evt + 2, evt + 8);
+    }
+}
+
 bool UsbHciInitAndConnect(USB_HCI_CTX* ctx, const uint8_t mac[6])
 {
     uint8_t evt[260];
@@ -225,36 +307,78 @@ bool UsbHciInitAndConnect(USB_HCI_CTX* ctx, const uint8_t mac[6])
     if (!UsbHciSendCmd(ctx, 0x0C03, NULL, 0)) return false;
     UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 2000);
 
-    /* 2. Enable Secure Simple Pairing (0x0C56) */
+    /* 2. Set Event Mask (0x0C01) to receive SSP & Pairing events */
+    uint8_t mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };
+    UsbHciSendCmd(ctx, 0x0C01, mask, 8);
+    UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 500);
+
+    /* 3. Enable Secure Simple Pairing (0x0C56) */
     uint8_t ssp = 1;
     UsbHciSendCmd(ctx, 0x0C56, &ssp, 1);
-    UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 1000);
+    UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 500);
 
-    /* 3. HCI Create Connection (0x0405) — MAC is sent LSB first in HCI */
+    /* 4. HCI Create Connection (0x0405) — MAC is sent LSB first in HCI */
     uint8_t conn[13];
     conn[0] = mac[5]; conn[1] = mac[4]; conn[2] = mac[3];
     conn[3] = mac[2]; conn[4] = mac[1]; conn[5] = mac[0];
-    /* Packet Type: DM1|DH1|DM3|DH3|DM5|DH5 (0xCC18) */
-    conn[6] = 0x18; conn[7] = 0xCC;
+    conn[6] = 0x18; conn[7] = 0xCC; /* DM1|DH1|DM3|DH3|DM5|DH5 */
     conn[8] = 0x02; /* Page Scan Repetition Mode R2 */
     conn[9] = 0x00;
-    conn[10] = 0x00; conn[11] = 0x00; /* Clock Offset */
+    conn[10] = 0x00; conn[11] = 0x00;
     conn[12] = 0x01; /* Allow Role Switch */
 
     if (!UsbHciSendCmd(ctx, 0x0405, conn, sizeof(conn))) return false;
 
-    /* Wait up to 8s for Connection Complete event (0x03) */
-    for (int i = 0; i < 16; ++i) {
+    /* Wait up to 10s for Connection Complete (0x03) while servicing any pairing events */
+    bool connected = false;
+    for (int i = 0; i < 20; ++i) {
         if (!UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 500)) continue;
+        HandlePairingEvent(ctx, evt, n);
         if (n >= 13 && evt[0] == 0x03) {
+            if (evt[2] == 0x04) {
+                fprintf(stderr, "[HCI] Page Timeout (0x04): Disconnect earbuds from Windows Bluetooth and put them in Pairing Mode, then try again.\n");
+                return false;
+            }
             if (evt[2] != 0x00) {
                 fprintf(stderr, "[HCI] Connection failed with status 0x%02X\n", evt[2]);
                 return false;
             }
             ctx->AclHandle = (uint16_t)evt[3] | ((uint16_t)evt[4] << 8);
-            fprintf(stderr, "[HCI] Connected! ACL handle=0x%04X\n", ctx->AclHandle);
-            return true;
+            fprintf(stderr, "[HCI] ACL connected (handle=0x%04X), authenticating...\n", ctx->AclHandle);
+            connected = true;
+            break;
         }
     }
-    return false;
+    if (!connected) {
+        fprintf(stderr, "[HCI] Timed out waiting for earbuds to respond.\n");
+        return false;
+    }
+
+    /* 5. Authenticate (triggers SSP Pairing if first time) */
+    uint8_t auth[2] = { (uint8_t)(ctx->AclHandle & 0xFF), (uint8_t)((ctx->AclHandle >> 8) & 0xFF) };
+    UsbHciSendCmd(ctx, 0x0411, auth, 2);
+    for (int i = 0; i < 24; ++i) {
+        if (!UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 500)) continue;
+        HandlePairingEvent(ctx, evt, n);
+        if (n >= 5 && evt[0] == 0x06) { /* Authentication Complete */
+            if (evt[2] != 0x00) {
+                fprintf(stderr, "[HCI] Authentication failed (0x%02X). Put earbuds in Pairing Mode and retry.\n", evt[2]);
+                return false;
+            }
+            break;
+        }
+    }
+
+    /* 6. Enable Link Encryption (required by Liberty 4 NC for A2DP) */
+    uint8_t enc[3] = { (uint8_t)(ctx->AclHandle & 0xFF), (uint8_t)((ctx->AclHandle >> 8) & 0xFF), 0x01 };
+    UsbHciSendCmd(ctx, 0x0413, enc, 3);
+    for (int i = 0; i < 10; ++i) {
+        if (!UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 300)) continue;
+        if (n >= 6 && evt[0] == 0x08) { /* Encryption Change */
+            fprintf(stderr, "[HCI] Link encrypted (status=0x%02X, enc=%u).\n", evt[2], evt[5]);
+            break;
+        }
+    }
+
+    return true;
 }

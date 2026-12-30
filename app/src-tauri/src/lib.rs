@@ -40,6 +40,8 @@ struct AppState {
     auto_connect_paused_until: Mutex<Option<std::time::Instant>>,
     /// Optional user-mode USB Bluetooth dongle LDAC streamer child process.
     dongle_bridge: Mutex<Option<DongleSession>>,
+    /// Last status/error line reported by soundcore-ldac-bridge.exe.
+    dongle_last_log: std::sync::Arc<Mutex<Option<String>>>,
 }
 
 /// Without an address, this takes a connected device, and among several the one used last.
@@ -426,6 +428,7 @@ async fn probe_ldac_dongle(app: AppHandle, state: State<'_, AppState>) -> Result
         .lock()
         .as_mut()
         .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
+    let last_log = state.dongle_last_log.lock().clone();
     #[cfg(windows)]
     {
         let exe = resolve_bridge_exe(&app)?;
@@ -439,13 +442,18 @@ async fn probe_ldac_dongle(app: AppHandle, state: State<'_, AppState>) -> Result
                 .output()
                 .map_err(|e| e.to_string())?;
             let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            let base_msg = json["message"]
+                .as_str()
+                .unwrap_or("No WinUSB Bluetooth dongle detected")
+                .to_string();
+            let message = match last_log {
+                Some(log) if !log.is_empty() => format!("{base_msg} · {log}"),
+                _ => base_msg,
+            };
             Ok(DongleStatus {
                 dongle_found: json["dongle_found"].as_bool().unwrap_or(false),
                 streaming,
-                message: json["message"]
-                    .as_str()
-                    .unwrap_or("No WinUSB Bluetooth dongle detected")
-                    .to_string(),
+                message,
             })
         })
         .await
@@ -482,7 +490,7 @@ fn start_ldac_dongle(
             let _ = old.child.kill();
             let _ = old.child.wait();
         }
-        let child = Command::new(&exe)
+        let mut child = Command::new(&exe)
             .args([
                 "--mac",
                 &mac,
@@ -491,9 +499,24 @@ fn start_ldac_dongle(
                 "--rate",
                 &sample_rate_hz.to_string(),
             ])
+            .stderr(std::process::Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to start LDAC dongle bridge: {e}"))?;
+
+        let log_slot = state.dongle_last_log.clone();
+        *log_slot.lock() = Some("Connecting via USB dongle...".to_string());
+        if let Some(stderr) = child.stderr.take() {
+            std::thread::spawn(move || {
+                use std::io::{BufRead, BufReader};
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let trimmed = line.trim().to_string();
+                    if !trimmed.is_empty() {
+                        *log_slot.lock() = Some(trimmed);
+                    }
+                }
+            });
+        }
         let (ldac_q, kbps) = match quality.as_str() {
             "sq" => (LdacQuality::Sq660, 660),
             "mq" => (LdacQuality::Mq330, 330),
@@ -667,6 +690,7 @@ pub fn run() {
             app_settings: Mutex::new(initial_settings),
             auto_connect_paused_until: Mutex::new(None),
             dongle_bridge: Mutex::new(None),
+            dongle_last_log: std::sync::Arc::new(Mutex::new(None)),
         })
         .manage(panel::PanelState::default())
         .on_window_event(|window, event| {
