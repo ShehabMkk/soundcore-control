@@ -64,14 +64,107 @@ L4ncBthQueryInterfaces(
     _In_ PL4NC_DEVICE_CONTEXT Ctx
 )
 {
-    return WdfFdoQueryForInterface(
-        Ctx->Device,
-        &GUID_BTHDDI_PROFILE_DRIVER_INTERFACE,
-        (PINTERFACE)&Ctx->ProfileDrvInterface,
-        sizeof(Ctx->ProfileDrvInterface),
-        BTHDDI_PROFILE_DRIVER_INTERFACE_VERSION_FOR_QI,
-        NULL
+    if (Ctx->Device != NULL) {
+        NTSTATUS st = WdfFdoQueryForInterface(
+            Ctx->Device,
+            &GUID_BTHDDI_PROFILE_DRIVER_INTERFACE,
+            (PINTERFACE)&Ctx->ProfileDrvInterface,
+            sizeof(Ctx->ProfileDrvInterface),
+            BTHDDI_PROFILE_DRIVER_INTERFACE_VERSION_FOR_QI,
+            NULL
+        );
+        if (NT_SUCCESS(st)) {
+            return st;
+        }
+    }
+
+    if (Ctx->WdmPdo == NULL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    KEVENT event;
+    IO_STATUS_BLOCK ioStatus = { 0 };
+    KeInitializeEvent(&event, NotificationEvent, FALSE);
+
+    PIRP irp = IoBuildSynchronousFsdRequest(
+        IRP_MJ_PNP, Ctx->WdmPdo, NULL, 0, NULL, &event, &ioStatus);
+    if (irp == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
+    }
+
+    PIO_STACK_LOCATION sp = IoGetNextIrpStackLocation(irp);
+    sp->MinorFunction = IRP_MN_QUERY_INTERFACE;
+    sp->Parameters.QueryInterface.InterfaceType = &GUID_BTHDDI_PROFILE_DRIVER_INTERFACE;
+    sp->Parameters.QueryInterface.Size = sizeof(Ctx->ProfileDrvInterface);
+    sp->Parameters.QueryInterface.Version = BTHDDI_PROFILE_DRIVER_INTERFACE_VERSION_FOR_QI;
+    sp->Parameters.QueryInterface.Interface = (PINTERFACE)&Ctx->ProfileDrvInterface;
+    sp->Parameters.QueryInterface.InterfaceSpecificData = NULL;
+    irp->IoStatus.Status = STATUS_NOT_SUPPORTED;
+
+    NTSTATUS status = IoCallDriver(Ctx->WdmPdo, irp);
+    if (status == STATUS_PENDING) {
+        KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+        status = ioStatus.Status;
+    }
+    return status;
+}
+
+/*
+ * Parse the 12-hex-digit Bluetooth MAC from BTHENUM PDO Device Instance / Address
+ * (e.g. "BTHENUM\{0000110B-...}\...&18906783F62A_C00000000")
+ */
+static BOOLEAN
+L4ncParseHex12(_In_reads_(12) const WCHAR* Str, _Out_ PBTH_ADDR OutAddr)
+{
+    ULONGLONG val = 0;
+    for (int i = 0; i < 12; ++i) {
+        WCHAR c = Str[i];
+        ULONGLONG digit;
+        if (c >= L'0' && c <= L'9') digit = (ULONGLONG)(c - L'0');
+        else if (c >= L'A' && c <= L'F') digit = (ULONGLONG)(c - L'A' + 10);
+        else if (c >= L'a' && c <= L'f') digit = (ULONGLONG)(c - L'a' + 10);
+        else return FALSE;
+        val = (val << 4) | digit;
+    }
+    *OutAddr = (BTH_ADDR)val;
+    return TRUE;
+}
+
+NTSTATUS
+L4ncBthQueryRemoteAddress(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx
+)
+{
+    if (Ctx->WdmPdo == NULL) {
+        return STATUS_INVALID_DEVICE_STATE;
+    }
+
+    WCHAR idBuf[256] = { 0 };
+    ULONG retLen = 0;
+    NTSTATUS status = IoGetDeviceProperty(
+        Ctx->WdmPdo,
+        DevicePropertyPhysicalDeviceObjectName,
+        sizeof(idBuf) - sizeof(WCHAR),
+        idBuf,
+        &retLen
     );
+
+    /* Also try reading Instance ID via IoGetDevicePropertyData if needed */
+    if (!NT_SUCCESS(status)) {
+        return status;
+    }
+
+    ULONG chars = retLen / sizeof(WCHAR);
+    for (ULONG i = 0; i + 12 <= chars; ++i) {
+        if ((i == 0 || idBuf[i - 1] == L'&' || idBuf[i - 1] == L'_') &&
+            L4ncParseHex12(&idBuf[i], &Ctx->RemoteBtAddr))
+        {
+            Ctx->Status.RemoteBtAddr = Ctx->RemoteBtAddr;
+            return STATUS_SUCCESS;
+        }
+    }
+
+    return STATUS_NOT_FOUND;
 }
 
 NTSTATUS

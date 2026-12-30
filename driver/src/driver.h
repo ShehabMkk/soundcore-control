@@ -97,6 +97,7 @@ EVT_WDF_IO_QUEUE_IO_DEVICE_CONTROL L4ncEvtIoDeviceControl;
 
 /* bth_l2cap.c */
 NTSTATUS L4ncBthQueryInterfaces(_In_ PL4NC_DEVICE_CONTEXT Ctx);
+NTSTATUS L4ncBthQueryRemoteAddress(_In_ PL4NC_DEVICE_CONTEXT Ctx);
 NTSTATUS L4ncL2capOpenChannel(_In_ PL4NC_DEVICE_CONTEXT Ctx, _In_ BOOLEAN IsMedia);
 NTSTATUS L4ncL2capCloseChannel(_In_ PL4NC_DEVICE_CONTEXT Ctx, _In_ BOOLEAN IsMedia);
 NTSTATUS L4ncL2capSendBuffer(

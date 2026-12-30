@@ -1,103 +1,167 @@
 #include <initguid.h>
+#include <portcls.h>
 #include "driver.h"
 
 PL4NC_DEVICE_CONTEXT g_L4ncActiveDevice = NULL;
+static PDEVICE_OBJECT   g_ControlDevice = NULL;
+static PDRIVER_DISPATCH g_PortClsCreate = NULL;
+static PDRIVER_DISPATCH g_PortClsClose = NULL;
+static PDRIVER_DISPATCH g_PortClsDeviceControl = NULL;
 
-#ifdef ALLOC_PRAGMA
-#pragma alloc_text(INIT, DriverEntry)
-#pragma alloc_text(PAGE, L4ncEvtDeviceAdd)
-#endif
-
-static VOID
-L4ncEvtDeviceCleanup(
-    _In_ WDFOBJECT Object
+static NTSTATUS
+L4ncDispatchCreateClose(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp
 )
 {
-    PL4NC_DEVICE_CONTEXT ctx = L4ncGetDeviceContext(Object);
-    L4ncLdacCleanup(ctx);
-    L4ncL2capCloseChannel(ctx, TRUE);
-    L4ncL2capCloseChannel(ctx, FALSE);
+    if (DeviceObject == g_ControlDevice) {
+        Irp->IoStatus.Status = STATUS_SUCCESS;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_SUCCESS;
+    }
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+    PDRIVER_DISPATCH next = (sp->MajorFunction == IRP_MJ_CREATE) ? g_PortClsCreate : g_PortClsClose;
+    if (next != NULL) {
+        return next(DeviceObject, Irp);
+    }
+    Irp->IoStatus.Status = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
 }
 
-NTSTATUS
-DriverEntry(
-    _In_ PDRIVER_OBJECT  DriverObject,
-    _In_ PUNICODE_STRING RegistryPath
+/*
+ * Handle our custom \\.\L4NCLdacA2dp control IOCTLs (0x847A),
+ * forwarding all other KS / PortCls IOCTLs directly to PortCls.
+ */
+static NTSTATUS
+L4ncDispatchDeviceControl(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp
 )
 {
-    WDF_DRIVER_CONFIG config;
-    WDF_DRIVER_CONFIG_INIT(&config, L4ncEvtDeviceAdd);
+    PIO_STACK_LOCATION sp = IoGetCurrentIrpStackLocation(Irp);
+    ULONG code = sp->Parameters.DeviceIoControl.IoControlCode;
 
-    return WdfDriverCreate(
-        DriverObject,
-        RegistryPath,
-        WDF_NO_OBJECT_ATTRIBUTES,
-        &config,
-        WDF_NO_HANDLE
-    );
+    if (DEVICE_TYPE_FROM_CTL_CODE(code) != FILE_DEVICE_L4NC_A2DP) {
+        if (g_PortClsDeviceControl != NULL) {
+            return g_PortClsDeviceControl(DeviceObject, Irp);
+        }
+        Irp->IoStatus.Status = STATUS_INVALID_DEVICE_REQUEST;
+        Irp->IoStatus.Information = 0;
+        IoCompleteRequest(Irp, IO_NO_INCREMENT);
+        return STATUS_INVALID_DEVICE_REQUEST;
+    }
+
+    PL4NC_DEVICE_CONTEXT ctx = g_L4ncActiveDevice;
+    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
+    ULONG_PTR bytesReturned = 0;
+    PVOID buf = Irp->AssociatedIrp.SystemBuffer;
+    ULONG inLen = sp->Parameters.DeviceIoControl.InputBufferLength;
+    ULONG outLen = sp->Parameters.DeviceIoControl.OutputBufferLength;
+
+    if (ctx == NULL) {
+        status = STATUS_DEVICE_NOT_READY;
+    } else {
+        switch (code) {
+        case IOCTL_L4NC_GET_STATUS:
+            if (outLen < sizeof(L4NC_DRIVER_STATUS) || buf == NULL) {
+                status = STATUS_BUFFER_TOO_SMALL;
+            } else {
+                WdfWaitLockAcquire(ctx->StateLock, NULL);
+                RtlCopyMemory(buf, &ctx->Status, sizeof(L4NC_DRIVER_STATUS));
+                WdfWaitLockRelease(ctx->StateLock);
+                bytesReturned = sizeof(L4NC_DRIVER_STATUS);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_L4NC_GET_CAPABILITIES:
+            if (outLen < sizeof(L4NC_SINK_CAPABILITIES) || buf == NULL) {
+                status = STATUS_BUFFER_TOO_SMALL;
+            } else {
+                WdfWaitLockAcquire(ctx->StateLock, NULL);
+                RtlCopyMemory(buf, &ctx->Avdtp.SinkCaps, sizeof(L4NC_SINK_CAPABILITIES));
+                WdfWaitLockRelease(ctx->StateLock);
+                bytesReturned = sizeof(L4NC_SINK_CAPABILITIES);
+                status = STATUS_SUCCESS;
+            }
+            break;
+
+        case IOCTL_L4NC_SET_CODEC:
+            if (inLen < sizeof(L4NC_SET_CODEC_REQUEST) || buf == NULL) {
+                status = STATUS_BUFFER_TOO_SMALL;
+            } else {
+                WdfWaitLockAcquire(ctx->StateLock, NULL);
+                status = L4ncAvdtpSwitchCodec(ctx, (PL4NC_SET_CODEC_REQUEST)buf);
+                WdfWaitLockRelease(ctx->StateLock);
+            }
+            break;
+
+        case IOCTL_L4NC_RECONFIGURE_STREAM: {
+            L4NC_SET_CODEC_REQUEST req = { 0 };
+            WdfWaitLockAcquire(ctx->StateLock, NULL);
+            req.StructVersion = 1;
+            req.TargetCodec = ctx->Status.ActiveCodec;
+            req.LdacQuality = ctx->Status.LdacQuality;
+            req.SampleRateHz = ctx->Status.SampleRateHz;
+            req.BitsPerSample = ctx->Status.BitsPerSample;
+            req.ChannelMode = ctx->Status.ChannelMode;
+            status = L4ncAvdtpSwitchCodec(ctx, &req);
+            WdfWaitLockRelease(ctx->StateLock);
+            break;
+        }
+
+        default:
+            status = STATUS_INVALID_DEVICE_REQUEST;
+            break;
+        }
+    }
+
+    Irp->IoStatus.Status = status;
+    Irp->IoStatus.Information = bytesReturned;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return status;
 }
 
-NTSTATUS
-L4ncEvtDeviceAdd(
-    _In_    WDFDRIVER       Driver,
-    _Inout_ PWDFDEVICE_INIT DeviceInit
+static NTSTATUS
+L4ncStartDevice(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PRESOURCELIST ResourceList
 )
 {
-    UNREFERENCED_PARAMETER(Driver);
-    PAGED_CODE();
+    UNREFERENCED_PARAMETER(ResourceList);
 
-    NTSTATUS status;
-    WDFDEVICE device;
-    WDF_OBJECT_ATTRIBUTES attrs;
-    WDF_IO_QUEUE_CONFIG queueConfig;
-    UNICODE_STRING devName;
-    UNICODE_STRING symLink;
-
-    RtlInitUnicodeString(&devName, L4NC_DEVICE_NAME_W);
-    RtlInitUnicodeString(&symLink, L4NC_DOS_DEVICE_NAME_W);
-
-    status = WdfDeviceInitAssignName(DeviceInit, &devName);
-    if (!NT_SUCCESS(status)) {
-        return status;
+    PL4NC_DEVICE_CONTEXT ctx = (PL4NC_DEVICE_CONTEXT)ExAllocatePool2(
+        POOL_FLAG_NON_PAGED, sizeof(L4NC_DEVICE_CONTEXT), L4NC_POOL_TAG);
+    if (ctx == NULL) {
+        return STATUS_INSUFFICIENT_RESOURCES;
     }
 
-    WDF_OBJECT_ATTRIBUTES_INIT_CONTEXT_TYPE(&attrs, L4NC_DEVICE_CONTEXT);
-    attrs.EvtCleanupCallback = L4ncEvtDeviceCleanup;
-
-    status = WdfDeviceCreate(&DeviceInit, &attrs, &device);
-    if (!NT_SUCCESS(status)) {
-        return status;
+    ctx->WdmFdo = DeviceObject;
+    ctx->WdmPdo = IoGetAttachedDeviceReference(DeviceObject);
+    if (ctx->WdmPdo != NULL) {
+        ObDereferenceObject(ctx->WdmPdo);
     }
-
-    status = WdfDeviceCreateSymbolicLink(device, &symLink);
-    if (!NT_SUCCESS(status)) {
-        return status;
-    }
-
-    PL4NC_DEVICE_CONTEXT ctx = L4ncGetDeviceContext(device);
-    RtlZeroMemory(ctx, sizeof(*ctx));
-    ctx->Device = device;
-    ctx->WdmFdo = WdfDeviceWdmGetDeviceObject(device);
-    ctx->WdmPdo = WdfDeviceWdmGetPhysicalDevice(device);
-    ctx->BthIoTarget = WdfDeviceGetIoTarget(device);
-    ctx->MediaOutMtu = 679; /* Safe default A2DP L2CAP MTU for 2-DH5/3-DH5 */
+    ctx->MediaOutMtu = 679;
     KeInitializeEvent(&ctx->Avdtp.RxEvent, NotificationEvent, FALSE);
     KeInitializeSpinLock(&ctx->Avdtp.RxLock);
-    g_L4ncActiveDevice = ctx;
 
-    status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->StateLock);
+    NTSTATUS status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->StateLock);
     if (!NT_SUCCESS(status)) {
+        ExFreePoolWithTag(ctx, L4NC_POOL_TAG);
         return status;
     }
 
-    /* Initialize default driver status */
     ctx->Status.StructVersion = 1;
     ctx->Status.StreamState = L4NC_STREAM_IDLE;
-    ctx->Status.ActiveCodec = L4NC_CODEC_AAC;
+    ctx->Status.ActiveCodec = L4NC_CODEC_LDAC;
     ctx->Status.LdacQuality = L4NC_LDAC_HQ;
-    ctx->Status.SampleRateHz = 48000;
-    ctx->Status.BitsPerSample = 16;
-    ctx->Status.BitrateKbps = 256;
+    ctx->Status.SampleRateHz = 96000;
+    ctx->Status.BitsPerSample = 24;
+    ctx->Status.BitrateKbps = 990;
     ctx->Status.ChannelMode = L4NC_LDAC_CH_STEREO;
 
     ctx->Avdtp.LocalSeid = 1;
@@ -110,100 +174,87 @@ L4ncEvtDeviceAdd(
         L4NC_LDAC_FREQ_88200 | L4NC_LDAC_FREQ_96000;
     ctx->Avdtp.SinkCaps.LdacChannelModeMask = L4NC_LDAC_CH_STEREO;
 
-    /* Query BTHPORT profile driver interface */
+    /* Create dedicated \\Device\\L4NCLdacA2dp control device for Soundcore Control app */
+    if (g_ControlDevice == NULL) {
+        UNICODE_STRING devName;
+        UNICODE_STRING symLink;
+        RtlInitUnicodeString(&devName, L4NC_DEVICE_NAME_W);
+        RtlInitUnicodeString(&symLink, L4NC_DOS_DEVICE_NAME_W);
+        if (NT_SUCCESS(IoCreateDevice(
+            DeviceObject->DriverObject,
+            0,
+            &devName,
+            FILE_DEVICE_L4NC_A2DP,
+            FILE_DEVICE_SECURE_OPEN,
+            FALSE,
+            &g_ControlDevice)))
+        {
+            g_ControlDevice->Flags |= DO_BUFFERED_IO;
+            g_ControlDevice->Flags &= ~DO_DEVICE_INITIALIZING;
+            (VOID)IoCreateSymbolicLink(&symLink, &devName);
+        }
+    }
+
+    g_L4ncActiveDevice = ctx;
+
+    /* Query BTHPORT profile interface & remote headset MAC */
     (VOID)L4ncBthQueryInterfaces(ctx);
+    (VOID)L4ncBthQueryRemoteAddress(ctx);
 
-    /* Default sequential IOCTL queue for user-mode Tauri Control Center */
-    WDF_IO_QUEUE_CONFIG_INIT_DEFAULT_QUEUE(&queueConfig, WdfIoQueueDispatchSequential);
-    queueConfig.EvtIoDeviceControl = L4ncEvtIoDeviceControl;
-
-    status = WdfIoQueueCreate(device, &queueConfig, WDF_NO_OBJECT_ATTRIBUTES, WDF_NO_HANDLE);
+    /* Register WaveRT & Topology audio subdevices with PortCls */
+    status = L4ncAudioRegisterSubdevices(DeviceObject, Irp, ctx);
     return status;
 }
 
-VOID
-L4ncEvtIoDeviceControl(
-    _In_ WDFQUEUE   Queue,
-    _In_ WDFREQUEST Request,
-    _In_ size_t     OutputBufferLength,
-    _In_ size_t     InputBufferLength,
-    _In_ ULONG      IoControlCode
+static NTSTATUS
+L4ncAddDevice(
+    _In_ PDRIVER_OBJECT DriverObject,
+    _In_ PDEVICE_OBJECT PhysicalDeviceObject
 )
 {
-    WDFDEVICE device = WdfIoQueueGetDevice(Queue);
-    PL4NC_DEVICE_CONTEXT ctx = L4ncGetDeviceContext(device);
-    NTSTATUS status = STATUS_INVALID_DEVICE_REQUEST;
-    size_t bytesReturned = 0;
+    return PcAddAdapterDevice(
+        DriverObject,
+        PhysicalDeviceObject,
+        L4ncStartDevice,
+        2, /* WaveLdac + TopologyLdac */
+        0
+    );
+}
 
-    switch (IoControlCode) {
-    case IOCTL_L4NC_GET_STATUS: {
-        PL4NC_DRIVER_STATUS outStatus = NULL;
-        if (OutputBufferLength < sizeof(L4NC_DRIVER_STATUS)) {
-            status = STATUS_BUFFER_TOO_SMALL;
-            break;
-        }
-        status = WdfRequestRetrieveOutputBuffer(
-            Request, sizeof(L4NC_DRIVER_STATUS), (PVOID*)&outStatus, NULL);
-        if (NT_SUCCESS(status)) {
-            WdfWaitLockAcquire(ctx->StateLock, NULL);
-            RtlCopyMemory(outStatus, &ctx->Status, sizeof(L4NC_DRIVER_STATUS));
-            WdfWaitLockRelease(ctx->StateLock);
-            bytesReturned = sizeof(L4NC_DRIVER_STATUS);
-        }
-        break;
+NTSTATUS
+DriverEntry(
+    _In_ PDRIVER_OBJECT  DriverObject,
+    _In_ PUNICODE_STRING RegistryPath
+)
+{
+    /* Initialize WDF in Miniport Mode so PortCls owns PnP/Power/KS dispatch */
+    WDF_DRIVER_CONFIG config;
+    WDF_DRIVER_CONFIG_INIT(&config, WDF_NO_EVENT_CALLBACK);
+    config.DriverInitFlags |= WdfDriverInitNoDispatchOverride;
+
+    NTSTATUS status = WdfDriverCreate(
+        DriverObject,
+        RegistryPath,
+        WDF_NO_OBJECT_ATTRIBUTES,
+        &config,
+        WDF_NO_HANDLE
+    );
+    if (!NT_SUCCESS(status)) {
+        return status;
     }
 
-    case IOCTL_L4NC_GET_CAPABILITIES: {
-        PL4NC_SINK_CAPABILITIES outCaps = NULL;
-        if (OutputBufferLength < sizeof(L4NC_SINK_CAPABILITIES)) {
-            status = STATUS_BUFFER_TOO_SMALL;
-            break;
-        }
-        status = WdfRequestRetrieveOutputBuffer(
-            Request, sizeof(L4NC_SINK_CAPABILITIES), (PVOID*)&outCaps, NULL);
-        if (NT_SUCCESS(status)) {
-            WdfWaitLockAcquire(ctx->StateLock, NULL);
-            RtlCopyMemory(outCaps, &ctx->Avdtp.SinkCaps, sizeof(L4NC_SINK_CAPABILITIES));
-            WdfWaitLockRelease(ctx->StateLock);
-            bytesReturned = sizeof(L4NC_SINK_CAPABILITIES);
-        }
-        break;
+    status = PcInitializeAdapterDriver(DriverObject, RegistryPath, L4ncAddDevice);
+    if (!NT_SUCCESS(status)) {
+        return status;
     }
 
-    case IOCTL_L4NC_SET_CODEC: {
-        PL4NC_SET_CODEC_REQUEST req = NULL;
-        if (InputBufferLength < sizeof(L4NC_SET_CODEC_REQUEST)) {
-            status = STATUS_BUFFER_TOO_SMALL;
-            break;
-        }
-        status = WdfRequestRetrieveInputBuffer(
-            Request, sizeof(L4NC_SET_CODEC_REQUEST), (PVOID*)&req, NULL);
-        if (NT_SUCCESS(status)) {
-            WdfWaitLockAcquire(ctx->StateLock, NULL);
-            status = L4ncAvdtpSwitchCodec(ctx, req);
-            WdfWaitLockRelease(ctx->StateLock);
-        }
-        break;
-    }
+    /* Hook Create/Close/DeviceControl to serve \\.\L4NCLdacA2dp alongside PortCls */
+    g_PortClsCreate = DriverObject->MajorFunction[IRP_MJ_CREATE];
+    g_PortClsClose = DriverObject->MajorFunction[IRP_MJ_CLOSE];
+    g_PortClsDeviceControl = DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL];
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = L4ncDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = L4ncDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = L4ncDispatchDeviceControl;
 
-    case IOCTL_L4NC_RECONFIGURE_STREAM: {
-        L4NC_SET_CODEC_REQUEST currentReq = { 0 };
-        WdfWaitLockAcquire(ctx->StateLock, NULL);
-        currentReq.StructVersion = 1;
-        currentReq.TargetCodec = ctx->Status.ActiveCodec;
-        currentReq.LdacQuality = ctx->Status.LdacQuality;
-        currentReq.SampleRateHz = ctx->Status.SampleRateHz;
-        currentReq.BitsPerSample = ctx->Status.BitsPerSample;
-        currentReq.ChannelMode = ctx->Status.ChannelMode;
-        status = L4ncAvdtpSwitchCodec(ctx, &currentReq);
-        WdfWaitLockRelease(ctx->StateLock);
-        break;
-    }
-
-    default:
-        status = STATUS_INVALID_DEVICE_REQUEST;
-        break;
-    }
-
-    WdfRequestCompleteWithInformation(Request, status, bytesReturned);
+    return STATUS_SUCCESS;
 }
