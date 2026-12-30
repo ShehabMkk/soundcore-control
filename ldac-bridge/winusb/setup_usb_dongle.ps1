@@ -21,6 +21,8 @@ try {
     $dir     = $PSScriptRoot
     $infPath = Join-Path $dir "soundcore_winusb_dongle.inf"
     $cerPath = Join-Path $dir "l4nc_test.cer"
+    $sysDir  = if (Test-Path "$env:WINDIR\Sysnative\pnputil.exe") { "$env:WINDIR\Sysnative" } else { "$env:WINDIR\System32" }
+    $pnputil = Join-Path $sysDir "pnputil.exe"
 
     Write-Host "=====================================================" -ForegroundColor Cyan
     Write-Host "  Soundcore Control - USB Dongle WinUSB Setup ($Action)" -ForegroundColor Cyan
@@ -29,7 +31,7 @@ try {
 
     if ($Action -eq "Uninstall") {
         Write-Host "Restoring default Windows Bluetooth driver for USB dongle..." -ForegroundColor Yellow
-        $lines = pnputil /enum-drivers
+        $lines = & $pnputil /enum-drivers
         $currentOem = $null
         $removed = 0
         foreach ($line in $lines) {
@@ -37,7 +39,7 @@ try {
                 $currentOem = $Matches[1]
             } elseif ($line -match "Original Name\s*:\s*soundcore_winusb_dongle\.inf" -and $currentOem) {
                 Write-Host "Removing $currentOem..." -ForegroundColor Yellow
-                pnputil /delete-driver $currentOem /uninstall /force
+                & $pnputil /delete-driver $currentOem /uninstall /force
                 $removed++
                 $currentOem = $null
             }
@@ -60,7 +62,7 @@ try {
         }
 
         Write-Host "`n[2/2] Binding supported USB Bluetooth dongle to Microsoft WinUSB..." -ForegroundColor Cyan
-        & pnputil.exe /add-driver $infPath /install
+        & $pnputil /add-driver $infPath /install
         $code = $LASTEXITCODE
         Write-Host "pnputil exit code: $code" -ForegroundColor DarkGray
 

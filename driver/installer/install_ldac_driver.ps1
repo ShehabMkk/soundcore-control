@@ -23,6 +23,9 @@ try {
     $driverDir = $PSScriptRoot
     $infPath   = Join-Path $driverDir "l4nc_a2dp.inf"
     $cerPath   = Join-Path $driverDir "l4nc_test.cer"
+    $sysDir    = if (Test-Path "$env:WINDIR\Sysnative\pnputil.exe") { "$env:WINDIR\Sysnative" } else { "$env:WINDIR\System32" }
+    $pnputil   = Join-Path $sysDir "pnputil.exe"
+    $bcdedit   = Join-Path $sysDir "bcdedit.exe"
 
     Write-Host "=================================================" -ForegroundColor Cyan
     Write-Host "  Soundcore Control - LDAC A2DP Driver ($Action)" -ForegroundColor Cyan
@@ -31,7 +34,7 @@ try {
 
     if ($Action -eq "Uninstall") {
         Write-Host "Removing l4nc_a2dp driver packages..." -ForegroundColor Yellow
-        $lines = pnputil /enum-drivers
+        $lines = & $pnputil /enum-drivers
         $currentOem = $null
         $removed = 0
         foreach ($line in $lines) {
@@ -39,7 +42,7 @@ try {
                 $currentOem = $Matches[1]
             } elseif ($line -match "Original Name\s*:\s*l4nc_a2dp\.inf" -and $currentOem) {
                 Write-Host "Deleting $currentOem..." -ForegroundColor Yellow
-                pnputil /delete-driver $currentOem /uninstall /force
+                & $pnputil /delete-driver $currentOem /uninstall /force
                 $removed++
                 $currentOem = $null
             }
@@ -56,16 +59,17 @@ try {
 
         # 1. Check / enable Windows Test Signing Mode
         Write-Host "[1/3] Checking Windows Test Signing Mode..." -ForegroundColor Cyan
-        $bcd = (bcdedit /enum "{current}" 2>&1) | Out-String
+        $bcd = (& $bcdedit /enum "{current}" 2>&1) | Out-String
         $needsReboot = $false
         if ($bcd -notmatch "testsigning\s+Yes") {
             Write-Host "Enabling Test Signing Mode (required for community-built kernel drivers)..." -ForegroundColor Yellow
-            $bcdOut = (bcdedit /set testsigning on 2>&1) | Out-String
+            $bcdOut = (& $bcdedit /set testsigning on 2>&1) | Out-String
             Write-Host $bcdOut
             if ($LASTEXITCODE -ne 0) {
                 Write-Host "WARNING: Could not enable Test Signing Mode automatically." -ForegroundColor Red
                 Write-Host "This usually means Secure Boot is enabled in your BIOS/UEFI." -ForegroundColor Yellow
                 Write-Host "To load a test-signed kernel driver, disable Secure Boot in BIOS, then run this installer again." -ForegroundColor Yellow
+                throw "Secure Boot blocked Test Signing Mode. Use Method 1 (USB Bluetooth Dongle) to keep Secure Boot ON."
             } else {
                 $needsReboot = $true
             }
@@ -85,7 +89,7 @@ try {
 
         # 3. Install driver package via pnputil
         Write-Host "`n[3/3] Installing l4nc_a2dp.inf via pnputil..." -ForegroundColor Cyan
-        & pnputil.exe /add-driver $infPath /install
+        & $pnputil /add-driver $infPath /install
         $pnpCode = $LASTEXITCODE
         Write-Host "pnputil exit code: $pnpCode" -ForegroundColor DarkGray
 
