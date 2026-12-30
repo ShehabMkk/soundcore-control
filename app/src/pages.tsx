@@ -339,7 +339,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
           Keep running when closed
         </Toggle>
         <Toggle wide on={s.auto_connect} onChange={(on) => void saveSettings({ auto_connect: on })}>
-          Connect on launch
+          Connect automatically
         </Toggle>
       </div>
       <header>

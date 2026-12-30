@@ -36,7 +36,7 @@ pub struct PairedDevice {
 }
 
 /// Connected devices come first, then the one that was used last.
-fn choose(devices: Vec<PairedDevice>, last_used: &str) -> Option<PairedDevice> {
+pub(crate) fn choose(devices: Vec<PairedDevice>, last_used: &str) -> Option<PairedDevice> {
     devices
         .into_iter()
         .min_by_key(|d| (!d.connected, d.address != last_used))
@@ -473,6 +473,9 @@ impl EarbudClient {
         address: Option<&str>,
         last_used: &str,
     ) -> Result<EarbudState, BluetoothError> {
+        if address.is_none() && self.check_connection().connected {
+            return Ok(self.state.clone());
+        }
         let mut devices = RfcommConnection::paired()?;
         if let Some(address) = address {
             devices.retain(|d| d.address == address);
@@ -480,16 +483,16 @@ impl EarbudClient {
         let target = choose(devices, last_used).ok_or(BluetoothError::DeviceNotFound)?;
         // Close an existing connection first: the earbuds accept one at a time.
         self.disconnect();
-        let conn = RfcommConnection::connect(target)?;
+        // Before connecting, so a failed attempt does not leave the options of another model.
         self.state = EarbudState {
-            model: conn.model,
-            battery_steps: conn.model.battery_steps(),
-            device_name: conn.device_name.clone(),
-            bt_address: conn.address.clone(),
-            connected: true,
+            model: target.model,
+            battery_steps: target.model.battery_steps(),
+            device_name: target.name.clone(),
+            bt_address: target.address.clone(),
             ..EarbudState::default()
         };
-        self.conn = Some(conn);
+        self.conn = Some(RfcommConnection::connect(target)?);
+        self.state.connected = true;
         self.refresh_state()
     }
 

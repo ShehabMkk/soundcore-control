@@ -38,7 +38,10 @@ export function useEarbuds(isPanel: boolean) {
 
   const accept = useCallback((next: EarbudState) => {
     if (wasConnected.current && !next.connected) setNotice((n) => n ?? DISCONNECTED);
-    if (!wasConnected.current && next.connected) setNotice(null);
+    if (!wasConnected.current && next.connected) {
+      setNotice(null);
+      setError(null);
+    }
     wasConnected.current = next.connected;
     setEarbuds(next);
   }, []);
@@ -146,7 +149,6 @@ export function useEarbuds(isPanel: boolean) {
     };
     void start();
     void poll();
-    void loadDevices();
     window.addEventListener("focus", onFocus);
     // The panel is hidden whenever it loses focus, so it has nothing to update then.
     const timer = window.setInterval(() => {
@@ -157,6 +159,9 @@ export function useEarbuds(isPanel: boolean) {
       window.clearInterval(timer);
     };
   }, [accept, isPanel, loadDevices, loadSettings, poll, refresh]);
+
+  // The app follows the device in use, so the list changes with it.
+  useEffect(() => void loadDevices(), [loadDevices, earbuds.bt_address, earbuds.connected]);
 
   // A message about something that worked goes away by itself.
   useEffect(() => {

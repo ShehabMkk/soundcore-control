@@ -2,6 +2,7 @@ pub mod a3028;
 pub mod bluetooth;
 pub mod d1202c;
 pub mod driver_ipc;
+mod follow;
 #[cfg(target_os = "macos")]
 mod macos_rfcomm;
 pub mod panel;
@@ -46,13 +47,49 @@ async fn connect_earbuds(
     .await
     .map_err(|e| e.to_string())??;
 
+    remember_device(&state, &connected);
+    Ok(connected)
+}
+
+fn remember_device(state: &AppState, connected: &EarbudState) {
     let mut settings = state.app_settings.lock();
     if settings.last_device != connected.bt_address {
         settings.last_device = connected.bt_address.clone();
         // Only a convenience for next time, so a failure here is no reason to report an error.
         let _ = settings::save_settings(&settings);
     }
-    Ok(connected)
+}
+
+/// Runs on its own thread for as long as the app does. The windows find out when they poll.
+fn follow_devices(app: AppHandle) {
+    let mut follower = follow::Follower::default();
+    loop {
+        std::thread::sleep(follow::INTERVAL);
+        let state = app.state::<AppState>();
+        let (enabled, last_used) = {
+            let settings = state.app_settings.lock();
+            (settings.auto_connect, settings.last_device.clone())
+        };
+        if !enabled {
+            continue;
+        }
+        let Ok(devices) = RfcommConnection::paired() else {
+            continue;
+        };
+        let mut client = state.earbuds.lock();
+        let now = client.check_connection();
+        let current = now.connected.then_some(now.bt_address.as_str());
+        let Some(address) = follower.next(devices, current, &last_used) else {
+            continue;
+        };
+        // A failure is tried again, and the window has a Connect button.
+        let result = client.connect(Some(&address), &last_used);
+        drop(client);
+        if let Ok(connected) = result {
+            remember_device(&state, &connected);
+            show_connection(&app, &connected);
+        }
+    }
 }
 
 /// The paired devices this app can control.
@@ -424,6 +461,8 @@ pub fn run() {
                 })
                 .build(app)?;
 
+            let handle = app.handle().clone();
+            std::thread::spawn(move || follow_devices(handle));
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![

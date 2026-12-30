@@ -33,7 +33,7 @@ The app only shows what the connected model can do.
 
 - **Colour follows sound**: the window changes colour with the noise mode, and its waves show how much of the outside world you hear
 - **Tray panel**: click the tray icon for battery, noise modes, Game Mode and EQ without opening the full window
-- **Several devices**: with more than one supported device paired, choose which one to control
+- **Several devices**: with more than one supported device paired, the app follows the one you connect, or you choose one
 - **Battery your way**: show left, right and case as bars or as a percentage
 - **Direct connection** to the earbuds over RFCOMM: WinRT on Windows, IOBluetooth on macOS (no mobile app needed)
 - **Auto-Disconnect Detection & One-Click Reconnect**
@@ -42,7 +42,7 @@ The app only shows what the connected model can do.
 - **Sound Effects & EQ**: 3D Surround Sound, 12 Soundcore EQ Presets, and Custom 8-Band Equalizer (`100 Hz – 12.8 kHz`, `-6 dB` to `+6 dB`)
 - **Touch Controls**: Remap Left & Right earbud Single / Double / Triple / Long Press gestures + Reset to Default + Touch Lock
 - **Game Mode & LDAC Toggle**: Low-latency Game Mode + earbud firmware LDAC switching
-- **Windows Integration**: Open with Windows (`HKCU\...\Run`), Start Minimized, Minimize to System Tray on Close, and Auto-Connect on Launch
+- **Windows Integration**: Open with Windows (`HKCU\...\Run`), Start Minimized, Minimize to System Tray on Close, and automatic connection, also when you switch to another supported device
 
 ### Windows A2DP LDAC Kernel Driver (`driver/`)
 - **KMDF 1.33** kernel driver (`l4nc_a2dp.sys`) targeting `BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}`
@@ -63,6 +63,7 @@ The app only shows what the connected model can do.
 │       ├── d1202c.rs, a3028.rs     # State layout and commands of the R60i NC and Life Q30
 │       ├── bluetooth.rs            # Device choice, client, Windows WinRT RFCOMM
 │       ├── macos_rfcomm.rs         # macOS IOBluetooth RFCOMM
+│       ├── follow.rs               # Connects to the device in use, and moves when it changes
 │       ├── driver_ipc.rs           # Win32 DeviceIoControl bridge to l4nc_a2dp.sys
 │       ├── panel.rs                # Tray panel window: placement, show & hide
 │       └── settings.rs             # Persistent settings & Windows Startup registry

@@ -118,11 +118,11 @@ const SCENES: SceneMode[] = ["Transport", "Outdoor", "Indoor"];
 /** Only useful with more than one supported device, so it hides otherwise. */
 export function DevicePicker({ e, label }: { e: Earbuds; label: string }) {
   if (e.devices.length < 2) return null;
-  const { connected, bt_address } = e.earbuds;
+  const { bt_address } = e.earbuds;
   return (
     <select
       aria-label={label}
-      value={connected ? bt_address : ""}
+      value={bt_address}
       disabled={e.busy}
       onChange={(ev) => void e.connect(ev.target.value)}
     >
