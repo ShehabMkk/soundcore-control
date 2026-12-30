@@ -26,13 +26,20 @@ const TRAY_ID: &str = "main";
 /// The tray menu entry that only some models have.
 struct GameModeItem(MenuItem<tauri::Wry>);
 
+struct DongleSession {
+    child: std::process::Child,
+    sample_rate_hz: u32,
+    bitrate_kbps: u32,
+    quality: LdacQuality,
+}
+
 struct AppState {
     earbuds: std::sync::Arc<Mutex<EarbudClient>>,
     app_settings: Mutex<AppSettings>,
     /// Pause auto-connect briefly while earbuds reboot Bluetooth (e.g. after LDAC toggle).
     auto_connect_paused_until: Mutex<Option<std::time::Instant>>,
     /// Optional user-mode USB Bluetooth dongle LDAC streamer child process.
-    dongle_bridge: Mutex<Option<std::process::Child>>,
+    dongle_bridge: Mutex<Option<DongleSession>>,
 }
 
 /// Without an address, this takes a connected device, and among several the one used last.
@@ -202,8 +209,31 @@ async fn set_driver_codec(
 }
 
 #[tauri::command]
-fn get_driver_status() -> DriverStatus {
-    driver_ipc::get_driver_status()
+fn get_driver_status(state: State<'_, AppState>) -> DriverStatus {
+    let drv = driver_ipc::get_driver_status();
+    if drv.driver_installed {
+        return drv;
+    }
+    let mut guard = state.dongle_bridge.lock();
+    if let Some(session) = guard.as_mut() {
+        if session.child.try_wait().ok().flatten().is_none() {
+            return DriverStatus {
+                supported: true,
+                driver_installed: true,
+                stream_state: "USB Dongle (WinUSB)".to_string(),
+                active_codec: CodecType::Ldac,
+                ldac_quality: session.quality,
+                sample_rate_hz: session.sample_rate_hz,
+                bits_per_sample: if session.sample_rate_hz == 44100 { 16 } else { 24 },
+                bitrate_kbps: session.bitrate_kbps,
+                packets_sent: 0,
+                packets_dropped: 0,
+            };
+        } else {
+            *guard = None;
+        }
+    }
+    drv
 }
 
 #[tauri::command]
@@ -391,7 +421,11 @@ fn resolve_bridge_exe(app: &AppHandle) -> Result<String, String> {
 
 #[tauri::command]
 async fn probe_ldac_dongle(app: AppHandle, state: State<'_, AppState>) -> Result<DongleStatus, String> {
-    let streaming = state.dongle_bridge.lock().as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_none());
+    let streaming = state
+        .dongle_bridge
+        .lock()
+        .as_mut()
+        .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
     #[cfg(windows)]
     {
         let exe = resolve_bridge_exe(&app)?;
@@ -445,8 +479,8 @@ fn start_ldac_dongle(
         let exe = resolve_bridge_exe(&app)?;
         let mut guard = state.dongle_bridge.lock();
         if let Some(mut old) = guard.take() {
-            let _ = old.kill();
-            let _ = old.wait();
+            let _ = old.child.kill();
+            let _ = old.child.wait();
         }
         let child = Command::new(&exe)
             .args([
@@ -460,11 +494,22 @@ fn start_ldac_dongle(
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to start LDAC dongle bridge: {e}"))?;
-        *guard = Some(child);
+        let (ldac_q, kbps) = match quality.as_str() {
+            "sq" => (LdacQuality::Sq660, 660),
+            "mq" => (LdacQuality::Mq330, 330),
+            "abr" => (LdacQuality::Abr, 660),
+            _ => (LdacQuality::Hq990, 990),
+        };
+        *guard = Some(DongleSession {
+            child,
+            sample_rate_hz,
+            bitrate_kbps: kbps,
+            quality: ldac_q,
+        });
         Ok(DongleStatus {
             dongle_found: true,
             streaming: true,
-            message: format!("Streaming LDAC ({sample_rate_hz} Hz) via USB Bluetooth dongle"),
+            message: format!("Streaming LDAC ({sample_rate_hz} Hz · {kbps} kbps) via USB Bluetooth dongle"),
         })
     }
     #[cfg(not(windows))]
@@ -521,9 +566,9 @@ fn run_dongle_winusb_setup(app: AppHandle, action: String) -> Result<(), String>
 
 #[tauri::command]
 fn stop_ldac_dongle(state: State<'_, AppState>) -> DongleStatus {
-    if let Some(mut child) = state.dongle_bridge.lock().take() {
-        let _ = child.kill();
-        let _ = child.wait();
+    if let Some(mut session) = state.dongle_bridge.lock().take() {
+        let _ = session.child.kill();
+        let _ = session.child.wait();
     }
     DongleStatus {
         dongle_found: true,

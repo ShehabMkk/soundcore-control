@@ -7,11 +7,11 @@
   Goto done_ldac_setup
 
   setup_usb_dongle:
-    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\winusb\setup_usb_dongle.ps1" -Action Install'
+    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\winusb\setup_usb_dongle.ps1" -Action Install'
     Goto done_ldac_setup
 
   setup_kernel_driver:
-    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\driver\install_ldac_driver.ps1" -Action Install'
+    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\driver\install_ldac_driver.ps1" -Action Install'
     Goto done_ldac_setup
 
   done_ldac_setup:

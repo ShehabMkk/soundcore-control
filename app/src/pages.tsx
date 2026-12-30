@@ -173,8 +173,8 @@ export function SoundPage({ e }: { e: Earbuds }) {
                 <h2>{e.codecName}</h2>
                 <p>
                   {driver.driver_installed
-                    ? `${driver.bitrate_kbps} kbps, ${driver.sample_rate_hz / 1000} kHz / ${driver.bits_per_sample}-bit`
-                    : "The LDAC driver is not installed, so Windows chooses how audio is sent."}
+                    ? `${driver.stream_state} · ${driver.bitrate_kbps} kbps, ${driver.sample_rate_hz / 1000} kHz / ${driver.bits_per_sample}-bit`
+                    : "Start USB Dongle LDAC (Secure Boot ON) or install the Kernel Driver in Settings."}
                 </p>
               </div>
               <div className="choice" role="group" aria-label="Audio codec">
@@ -357,10 +357,12 @@ export function SettingsPage({ e }: { e: Earbuds }) {
   const windows = driver.supported;
   if (windows && ldac) {
     details.push([
-      "LDAC driver",
+      "LDAC transport",
       driver.driver_installed
-        ? `${driver.stream_state}. ${driver.packets_sent.toLocaleString()} packets sent, ${driver.packets_dropped.toLocaleString()} dropped`
-        : "Not installed",
+        ? driver.stream_state.includes("USB Dongle")
+          ? `USB Dongle (WinUSB) · ${driver.bitrate_kbps} kbps, ${driver.sample_rate_hz / 1000} kHz`
+          : `${driver.stream_state}. ${driver.packets_sent.toLocaleString()} packets sent, ${driver.packets_dropped.toLocaleString()} dropped`
+        : "Not active (enable in Settings above)",
     ]);
   }
 
@@ -418,7 +420,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.3.1"}
+                : "Current version v0.3.2"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
