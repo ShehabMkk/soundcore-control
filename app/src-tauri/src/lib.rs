@@ -29,6 +29,8 @@ struct GameModeItem(MenuItem<tauri::Wry>);
 struct AppState {
     earbuds: std::sync::Arc<Mutex<EarbudClient>>,
     app_settings: Mutex<AppSettings>,
+    /// Pause auto-connect briefly while earbuds reboot Bluetooth (e.g. after LDAC toggle).
+    auto_connect_paused_until: Mutex<Option<std::time::Instant>>,
 }
 
 /// Without an address, this takes a connected device, and among several the one used last.
@@ -72,6 +74,13 @@ fn follow_devices(app: AppHandle) {
             (settings.auto_connect, settings.last_device.clone())
         };
         if !enabled {
+            continue;
+        }
+        if state
+            .auto_connect_paused_until
+            .lock()
+            .is_some_and(|until| std::time::Instant::now() < until)
+        {
             continue;
         }
         let Ok(devices) = RfcommConnection::paired() else {
@@ -151,6 +160,9 @@ async fn set_ldac_mode(
     sample_rate_hz: u32,
 ) -> Result<(EarbudState, DriverStatus), String> {
     let earbuds = state.earbuds.clone();
+    // Pause auto-connect for 8s so the earbuds can finish rebooting Bluetooth cleanly.
+    *state.auto_connect_paused_until.lock() =
+        Some(std::time::Instant::now() + std::time::Duration::from_secs(8));
     tauri::async_runtime::spawn_blocking(move || {
         let earbud_state = earbuds
             .lock()
@@ -396,6 +408,7 @@ pub fn run() {
         .manage(AppState {
             earbuds: std::sync::Arc::new(Mutex::new(EarbudClient::default())),
             app_settings: Mutex::new(initial_settings),
+            auto_connect_paused_until: Mutex::new(None),
         })
         .manage(panel::PanelState::default())
         .on_window_event(|window, event| {
