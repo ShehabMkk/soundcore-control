@@ -341,14 +341,20 @@ fn run_driver_installer(app: AppHandle, action: String) -> Result<(), String> {
             ));
         }
 
-        // Launch PowerShell with UAC RunAs elevation
-        let ps_arg = format!(
-            "Start-Process powershell.exe -Verb RunAs -ArgumentList @('-NoProfile','-ExecutionPolicy','Bypass','-File','\"{}\"','-Action','{}')",
-            script.display(),
+        // Strip Windows extended-length \\?\ prefix which PowerShell -File rejects
+        let clean_path = script
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+
+        // Launch PowerShell with UAC RunAs elevation using a single properly-quoted ArgumentList string
+        let ps_cmd = format!(
+            "$p = '{}'; Start-Process powershell.exe -Verb RunAs -ArgumentList (\"-NoProfile -ExecutionPolicy Bypass -File `\"$p`\" -Action {}\")",
+            clean_path.replace('\'', "''"),
             action_arg
         );
         Command::new("powershell.exe")
-            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_arg])
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to launch UAC driver installer: {e}"))?;
