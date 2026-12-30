@@ -54,9 +54,9 @@ Windows does not include a built-in LDAC codec and blocks unsigned kernel driver
 | **2. Internal Bluetooth Kernel Driver (`driver/`)** | ❌ **Must be OFF** (Test Signing Mode) | None (uses laptop's built-in Bluetooth) | Installs `l4nc_a2dp.sys` (PortCls WaveRT + KMDF 1.33 + Sony `libldac`) on `BTHENUM\{0000110b-...}`. Requires disabling Secure Boot in BIOS and enabling `bcdedit /set testsigning on`. |
 
 #### Quick Setup — Method 1 (USB Bluetooth Dongle, Secure Boot ON)
-1. Plug in a dedicated USB Bluetooth 5.0/5.3 dongle.
-2. Open [Zadig](https://zadig.akeo.ie/) (`winget install akeo.ie.Zadig`), go to **Options → List All Devices**, select your USB Bluetooth dongle (e.g., *Realtek Bluetooth 5.0 Adapter*), choose **WinUSB**, and click **Replace Driver**.
-3. Open **Soundcore Control → Settings → Method 1: USB Bluetooth Dongle**, click **Check dongle**, then **Start LDAC**!
+1. Plug in a supported external USB Bluetooth 5.0/5.3 dongle (Realtek `0BDA:8771` / `0BDA:A725`, TP-Link UB500 `2357:0604`, ASUS BT500 `0B05:190E`, CSR8510 `0A12:0001`, UGREEN/Barrot `33FA:0001`).
+2. Run **Soundcore Control Setup** and choose **[YES] Use USB Bluetooth Dongle** (or click **Setup dongle** anytime in **Settings**) — it automatically binds your dongle to Microsoft's signed `winusb.sys` with UAC (no Zadig needed, and your laptop's internal Bluetooth stays untouched!).
+3. In **Settings → Method 1**, click **Check dongle**, then **Start LDAC**!
 
 ### Windows A2DP LDAC Kernel Driver (`driver/`)
 - **KMDF 1.33 + PortCls WaveRT** kernel driver (`l4nc_a2dp.sys`) targeting `BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}`

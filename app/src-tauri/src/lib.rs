@@ -475,6 +475,51 @@ fn start_ldac_dongle(
 }
 
 #[tauri::command]
+fn run_dongle_winusb_setup(app: AppHandle, action: String) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let action_arg = if action == "Uninstall" { "Uninstall" } else { "Install" };
+        let res_dir = app
+            .path()
+            .resource_dir()
+            .map_err(|e| format!("Could not locate app resources: {e}"))?;
+        let script = res_dir.join("winusb").join("setup_usb_dongle.ps1");
+        if !script.exists() {
+            return Err(format!(
+                "USB dongle WinUSB setup script not found at {}",
+                script.display()
+            ));
+        }
+
+        let clean_path = script
+            .to_string_lossy()
+            .trim_start_matches(r"\\?\")
+            .to_string();
+
+        let ps_cmd = format!(
+            "$p = '{}'; Start-Process powershell.exe -Verb RunAs -ArgumentList (\"-NoProfile -ExecutionPolicy Bypass -File `\"$p`\" -Action {}\")",
+            clean_path.replace('\'', "''"),
+            action_arg
+        );
+        Command::new("powershell.exe")
+            .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps_cmd])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to launch UAC dongle setup: {e}"))?;
+        Ok(())
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, action);
+        Err("USB dongle WinUSB setup is Windows-only".to_string())
+    }
+}
+
+#[tauri::command]
 fn stop_ldac_dongle(state: State<'_, AppState>) -> DongleStatus {
     if let Some(mut child) = state.dongle_bridge.lock().take() {
         let _ = child.kill();
@@ -693,6 +738,7 @@ pub fn run() {
             probe_ldac_dongle,
             start_ldac_dongle,
             stop_ldac_dongle,
+            run_dongle_winusb_setup,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Soundcore Control")

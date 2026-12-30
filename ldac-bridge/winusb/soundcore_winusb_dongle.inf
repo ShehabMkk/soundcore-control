@@ -1,0 +1,43 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider=%ManufacturerName%
+CatalogFile=soundcore_winusb_dongle.cat
+DriverVer=12/30/2026,0.3.1.0
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTamd64.10.0...16299
+
+[Standard.NTamd64.10.0...16299]
+; External USB Bluetooth 5.0 / 5.3 Dongles (never targets internal Intel/Qualcomm/MediaTek laptop radios)
+%Realtek8771.Desc%=SoundcoreWinUSB_Install, USB\VID_0BDA&PID_8771
+%RealtekA725.Desc%=SoundcoreWinUSB_Install, USB\VID_0BDA&PID_A725
+%TpLinkUB500.Desc%=SoundcoreWinUSB_Install, USB\VID_2357&PID_0604
+%AsusBT500.Desc%=SoundcoreWinUSB_Install,   USB\VID_0B05&PID_190E
+%Csr8510.Desc%=SoundcoreWinUSB_Install,     USB\VID_0A12&PID_0001
+%BarrotBT.Desc%=SoundcoreWinUSB_Install,    USB\VID_33FA&PID_0001
+
+[SoundcoreWinUSB_Install.NT]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[SoundcoreWinUSB_Install.NT.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[SoundcoreWinUSB_Install.NT.HW]
+AddReg=Dev_AddReg
+
+[Dev_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{A5DCBF10-6530-11D2-901F-00C04FB951ED}"
+
+[Strings]
+ManufacturerName="Shehab Audio Labs"
+Realtek8771.Desc="Soundcore LDAC USB Dongle (Realtek BT 5.0 WinUSB)"
+RealtekA725.Desc="Soundcore LDAC USB Dongle (Realtek BT 5.3 WinUSB)"
+TpLinkUB500.Desc="Soundcore LDAC USB Dongle (TP-Link UB500 WinUSB)"
+AsusBT500.Desc="Soundcore LDAC USB Dongle (ASUS USB-BT500 WinUSB)"
+Csr8510.Desc="Soundcore LDAC USB Dongle (CSR8510 WinUSB)"
+BarrotBT.Desc="Soundcore LDAC USB Dongle (Barrot/UGREEN WinUSB)"

@@ -1,11 +1,18 @@
-; Optional LDAC A2DP setup prompt during Soundcore Control Setup
+; Sleek LDAC method chooser during Soundcore Control Setup
 
 !macro NSIS_HOOK_POSTINSTALL
-  MessageBox MB_YESNO|MB_ICONQUESTION \
-    "Soundcore Control is installed!$\r$\n$\r$\nLDAC on Windows works in TWO ways:$\r$\n  1) USB Bluetooth Dongle (Recommended - works with Secure Boot ON):$\r$\n     Bind a USB Bluetooth dongle to WinUSB via Zadig, then start the built-in LDAC Bridge in Settings.$\r$\n$\r$\n  2) Internal Laptop Bluetooth Kernel Driver (l4nc_a2dp.sys):$\r$\n     Requires Administrator permission and disabling Secure Boot (Test Signing Mode).$\r$\n$\r$\nWould you like to install Option 2 (the internal Bluetooth Kernel Driver) right now?$\r$\n(Click No if you plan to use a USB Dongle or keep Secure Boot enabled.)" \
-    IDNO skip_ldac_driver
+  MessageBox MB_YESNOCANCEL|MB_ICONQUESTION \
+    "Soundcore Control is installed!$\r$\n$\r$\nChoose how you want to enable LDAC Hi-Res audio on Windows:$\r$\n$\r$\n  [YES]  Use USB Bluetooth Dongle  (Recommended · Secure Boot stays ON)$\r$\n             Automatically binds your external USB dongle to Microsoft WinUSB.$\r$\n$\r$\n  [NO]   Use Internal Bluetooth Kernel Driver  (Requires Secure Boot OFF)$\r$\n             Installs l4nc_a2dp.sys on your laptop's built-in Bluetooth.$\r$\n$\r$\n  [CANCEL]  Skip for now  (Set up anytime later in Settings)" \
+    IDYES setup_usb_dongle IDNO setup_kernel_driver
+  Goto done_ldac_setup
 
-  ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\driver\install_ldac_driver.ps1" -Action Install'
+  setup_usb_dongle:
+    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\winusb\setup_usb_dongle.ps1" -Action Install'
+    Goto done_ldac_setup
 
-  skip_ldac_driver:
+  setup_kernel_driver:
+    ExecShell "runas" "powershell.exe" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\resources\driver\install_ldac_driver.ps1" -Action Install'
+    Goto done_ldac_setup
+
+  done_ldac_setup:
 !macroend

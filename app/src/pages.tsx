@@ -418,7 +418,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.3.0"}
+                : "Current version v0.3.1"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -452,10 +452,21 @@ export function SettingsPage({ e }: { e: Earbuds }) {
               <p>
                 {dongleStatus
                   ? dongleStatus.message
-                  : "Bind a USB Bluetooth 5.0+ dongle to Microsoft WinUSB via Zadig, then stream LDAC 990 kbps without disabling Secure Boot."}
+                  : "1-click setup binds your external USB Bluetooth dongle to Microsoft WinUSB — no Zadig needed, Secure Boot stays ON."}
               </p>
             </div>
-            <div style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="quiet"
+                onClick={() =>
+                  void invoke("run_dongle_winusb_setup", { action: "Install" }).catch((err) =>
+                    setUpdateError(String(err))
+                  )
+                }
+              >
+                Setup dongle
+              </button>
               <button type="button" className="quiet" onClick={() => void handleProbeDongle()}>
                 Check dongle
               </button>
