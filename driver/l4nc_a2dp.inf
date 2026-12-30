@@ -1,0 +1,53 @@
+[Version]
+Signature="$WINDOWS NT$"
+Class=MEDIA
+ClassGuid={4d36e96c-e325-11ce-bfc1-08002be10318}
+Provider=%ManufacturerName%
+CatalogFile=l4nc_a2dp.cat
+DriverVer=12/30/2026,0.1.0.0
+PnpLockdown=1
+
+[DestinationDirs]
+DefaultDestDir = 13
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+l4nc_a2dp.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName%=Standard,NTamd64.10.0...16299
+
+[Standard.NTamd64.10.0...16299]
+; Targets Bluetooth A2DP Sink Service (0000110B) for Soundcore Liberty 4 NC
+%DeviceDesc%=L4ncA2dp_Device, BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}
+
+[L4ncA2dp_Device.NT]
+CopyFiles=Drivers_Dir
+
+[Drivers_Dir]
+l4nc_a2dp.sys
+
+[L4ncA2dp_Device.NT.Services]
+AddService = l4nc_a2dp,%SPSVCINST_ASSOCSERVICE%, L4ncA2dp_Service_Inst
+
+[L4ncA2dp_Service_Inst]
+DisplayName    = %ServiceDesc%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %13%\l4nc_a2dp.sys
+
+[L4ncA2dp_Device.NT.Wdf]
+KmdfService = l4nc_a2dp, L4ncA2dp_wdfsect
+
+[L4ncA2dp_wdfsect]
+KmdfLibraryVersion = 1.33
+
+[Strings]
+SPSVCINST_ASSOCSERVICE= 0x00000002
+ManufacturerName="Shehab Audio Labs"
+DiskName="Soundcore Liberty 4 NC LDAC Driver Disk"
+DeviceDesc="Soundcore Liberty 4 NC LDAC A2DP Driver"
+ServiceDesc="Soundcore Liberty 4 NC LDAC A2DP Service"

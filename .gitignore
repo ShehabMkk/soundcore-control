@@ -1,0 +1,32 @@
+# Rust / Tauri
+app/src-tauri/target/
+app/node_modules/
+app/dist/
+
+# Release artifacts (upload to GitHub Releases instead)
+release/
+
+# Vendored third-party sources (fetched via scripts/fetch_libldac.ps1)
+driver/third_party/libldac/
+
+# Windows Driver Kit / MSBuild
+driver/x64/
+driver/ARM64/
+driver/Debug/
+driver/Release/
+driver/certs/
+driver/.vs/
+*.sys
+*.pdb
+*.cat
+*.cer
+*.pfx
+*.obj
+*.log
+*.tlog
+
+# OS & IDE
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
