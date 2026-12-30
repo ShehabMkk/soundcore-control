@@ -1,8 +1,9 @@
 #include "driver.h"
 
 /*
- * AVDTP 1.3 Signaling & Codec Configuration Builder
- * Supports Sony LDAC (Vendor 0x0000012D / Codec 0x00AA) + AAC (0x02) + SBC (0x00).
+ * AVDTP 1.3 Signaling & Codec Negotiation Engine
+ * - Discovers remote Audio Sink SEIDs (LDAC 0x0000012D/0x00AA, AAC 0x02, SBC 0x00)
+ * - Configures, Opens, Starts, and Suspends the A2DP stream
  */
 
 static UCHAR
@@ -37,18 +38,104 @@ L4ncLdacBitrateForMode(_In_ ULONG Quality, _In_ ULONG SampleRateHz)
     }
 }
 
-/*
- * Build AVDTP SET_CONFIGURATION packet for Sony LDAC:
- *   Header:  [TxLabel<<4 | Single | Command] [0x03 SET_CONFIGURATION]
- *   SEIDs:   [RemoteSeid<<2] [LocalSeid<<2]
- *   Media Transport: [0x01] [0x00]
- *   Media Codec:     [0x07] [0x0A]
- *                    [0x00 Audio] [0xFF Non-A2DP Vendor]
- *                    [0x2D 0x01 0x00 0x00]  (Sony Vendor ID 0x0000012D LE)
- *                    [0xAA 0x00]            (LDAC Codec ID 0x00AA LE)
- *                    [FreqMask]             (0x04=96k, 0x08=88.2k, 0x10=48k, 0x20=44.1k)
- *                    [ChannelModeMask]      (0x01=Stereo, 0x02=Dual, 0x04=Mono)
- */
+/* Parse AVDTP GET_ALL_CAPABILITIES / GET_CAPABILITIES response for a remote SEID */
+static VOID
+L4ncParseSeidCapabilities(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx,
+    _In_ UCHAR Seid,
+    _In_reads_bytes_(Len) const UCHAR* Buf,
+    _In_ ULONG Len
+)
+{
+    /* Skip 2-byte AVDTP signaling header */
+    ULONG pos = 2;
+    while (pos + 2 <= Len) {
+        UCHAR sc = Buf[pos++];
+        UCHAR losc = Buf[pos++];
+        if (pos + losc > Len) {
+            break;
+        }
+        if (sc == AVDTP_SC_MEDIA_CODEC && losc >= 2) {
+            UCHAR mediaType = (Buf[pos] >> 4) & 0x0F;
+            UCHAR codecType = Buf[pos + 1];
+            if (mediaType == 0x00) { /* Audio */
+                if (codecType == L4NC_A2DP_CODEC_SBC) {
+                    Ctx->Avdtp.RemoteSbcSeid = Seid;
+                    Ctx->Avdtp.SinkCaps.SupportsSbc = 1;
+                } else if (codecType == L4NC_A2DP_CODEC_MPEG24_AAC) {
+                    Ctx->Avdtp.RemoteAacSeid = Seid;
+                    Ctx->Avdtp.SinkCaps.SupportsAac = 1;
+                } else if (codecType == L4NC_A2DP_CODEC_NON_A2DP && losc >= 10) {
+                    ULONG vendorId =
+                        (ULONG)Buf[pos + 2] |
+                        ((ULONG)Buf[pos + 3] << 8) |
+                        ((ULONG)Buf[pos + 4] << 16) |
+                        ((ULONG)Buf[pos + 5] << 24);
+                    USHORT codecId =
+                        (USHORT)Buf[pos + 6] | ((USHORT)Buf[pos + 7] << 8);
+                    if (vendorId == L4NC_LDAC_VENDOR_ID && codecId == L4NC_LDAC_CODEC_ID) {
+                        Ctx->Avdtp.RemoteLdacSeid = Seid;
+                        Ctx->Avdtp.SinkCaps.SupportsLdac = 1;
+                        Ctx->Avdtp.SinkCaps.LdacSampleFreqMask = Buf[pos + 8];
+                        Ctx->Avdtp.SinkCaps.LdacChannelModeMask = Buf[pos + 9];
+                    }
+                }
+            }
+        }
+        pos += losc;
+    }
+}
+
+NTSTATUS
+L4ncAvdtpDiscoverEndpoints(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx
+)
+{
+    if (Ctx->SignalingChannel == NULL) {
+        NTSTATUS st = L4ncL2capOpenChannel(Ctx, FALSE);
+        if (!NT_SUCCESS(st)) {
+            return st;
+        }
+    }
+
+    UCHAR tx[4] = { 0 };
+    UCHAR rx[256] = { 0 };
+    ULONG rxLen = 0;
+
+    /* 1. AVDTP DISCOVER */
+    tx[0] = (UCHAR)((L4ncNextTxLabel(Ctx) << 4) | AVDTP_MSG_TYPE_COMMAND);
+    tx[1] = AVDTP_SIG_DISCOVER;
+    NTSTATUS status = L4ncAvdtpTransact(Ctx, tx, 2, rx, sizeof(rx), &rxLen);
+    if (!NT_SUCCESS(status) || rxLen < 4 || (rx[0] & 0x03) != AVDTP_MSG_TYPE_ACCEPT) {
+        return STATUS_UNSUCCESSFUL;
+    }
+
+    /* 2. Inspect every discovered Audio Sink SEID */
+    for (ULONG i = 2; i + 2 <= rxLen; i += 2) {
+        UCHAR seid = (rx[i] >> 2) & 0x3F;
+        UCHAR mediaType = (rx[i + 1] >> 4) & 0x0F;
+        UCHAR isSink = (rx[i + 1] >> 3) & 0x01;
+        if (mediaType != 0 || !isSink || seid == 0) {
+            continue;
+        }
+
+        UCHAR capTx[3];
+        UCHAR capRx[256] = { 0 };
+        ULONG capRxLen = 0;
+        capTx[0] = (UCHAR)((L4ncNextTxLabel(Ctx) << 4) | AVDTP_MSG_TYPE_COMMAND);
+        capTx[1] = AVDTP_SIG_GET_ALL_CAPABILITIES;
+        capTx[2] = (UCHAR)(seid << 2);
+
+        if (NT_SUCCESS(L4ncAvdtpTransact(Ctx, capTx, 3, capRx, sizeof(capRx), &capRxLen)) &&
+            capRxLen >= 4 && (capRx[0] & 0x03) == AVDTP_MSG_TYPE_ACCEPT)
+        {
+            L4ncParseSeidCapabilities(Ctx, seid, capRx, capRxLen);
+        }
+    }
+
+    return STATUS_SUCCESS;
+}
+
 NTSTATUS
 L4ncAvdtpBuildSetConfigLdac(
     _In_ PL4NC_DEVICE_CONTEXT Ctx,
@@ -64,6 +151,7 @@ L4ncAvdtpBuildSetConfigLdac(
 
     UCHAR tx = L4ncNextTxLabel(Ctx);
     UCHAR remoteSeid = Ctx->Avdtp.RemoteLdacSeid ? Ctx->Avdtp.RemoteLdacSeid : 1;
+    Ctx->Avdtp.ActiveRemoteSeid = remoteSeid;
 
     ULONG i = 0;
     OutBuf[i++] = (UCHAR)((tx << 4) | AVDTP_MSG_TYPE_COMMAND);
@@ -99,9 +187,6 @@ L4ncAvdtpBuildSetConfigLdac(
     return STATUS_SUCCESS;
 }
 
-/*
- * Build AVDTP SET_CONFIGURATION packet for MPEG-2/4 AAC (0x02) fallback
- */
 NTSTATUS
 L4ncAvdtpBuildSetConfigAac(
     _In_ PL4NC_DEVICE_CONTEXT Ctx,
@@ -117,6 +202,7 @@ L4ncAvdtpBuildSetConfigAac(
 
     UCHAR tx = L4ncNextTxLabel(Ctx);
     UCHAR remoteSeid = Ctx->Avdtp.RemoteAacSeid ? Ctx->Avdtp.RemoteAacSeid : 2;
+    Ctx->Avdtp.ActiveRemoteSeid = remoteSeid;
     BOOLEAN is48k = (Req->SampleRateHz == 48000);
 
     ULONG i = 0;
@@ -133,15 +219,78 @@ L4ncAvdtpBuildSetConfigAac(
     OutBuf[i++] = 0x00; /* Audio */
     OutBuf[i++] = L4NC_A2DP_CODEC_MPEG24_AAC;
     OutBuf[i++] = 0x80; /* MPEG-2 AAC LC */
-    OutBuf[i++] = is48k ? 0x00 : 0x01; /* 44.1 kHz bit */
-    OutBuf[i++] = (UCHAR)((is48k ? 0x80 : 0x00) | 0x04); /* 48 kHz + 2 Channels */
-    /* VBR enabled + max bitrate 256000 bps (0x03E800) */
+    OutBuf[i++] = is48k ? 0x00 : 0x01;
+    OutBuf[i++] = (UCHAR)((is48k ? 0x80 : 0x00) | 0x04);
     OutBuf[i++] = 0x83;
     OutBuf[i++] = 0xE8;
     OutBuf[i++] = 0x00;
 
     *OutLen = i;
     return STATUS_SUCCESS;
+}
+
+NTSTATUS
+L4ncAvdtpStartStream(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx
+)
+{
+    if (Ctx->SignalingChannel == NULL) {
+        return STATUS_DEVICE_NOT_CONNECTED;
+    }
+    if (Ctx->MediaChannel == NULL) {
+        /* Open AVDTP stream & L2CAP media channel first */
+        UCHAR openTx[3] = {
+            (UCHAR)((L4ncNextTxLabel(Ctx) << 4) | AVDTP_MSG_TYPE_COMMAND),
+            AVDTP_SIG_OPEN,
+            (UCHAR)((Ctx->Avdtp.ActiveRemoteSeid ? Ctx->Avdtp.ActiveRemoteSeid : 1) << 2)
+        };
+        UCHAR rx[16] = { 0 };
+        ULONG rxLen = 0;
+        NTSTATUS st = L4ncAvdtpTransact(Ctx, openTx, sizeof(openTx), rx, sizeof(rx), &rxLen);
+        if (!NT_SUCCESS(st)) {
+            return st;
+        }
+        st = L4ncL2capOpenChannel(Ctx, TRUE);
+        if (!NT_SUCCESS(st)) {
+            return st;
+        }
+        Ctx->Status.StreamState = L4NC_STREAM_OPEN;
+    }
+
+    UCHAR startTx[3] = {
+        (UCHAR)((L4ncNextTxLabel(Ctx) << 4) | AVDTP_MSG_TYPE_COMMAND),
+        AVDTP_SIG_START,
+        (UCHAR)((Ctx->Avdtp.ActiveRemoteSeid ? Ctx->Avdtp.ActiveRemoteSeid : 1) << 2)
+    };
+    UCHAR rx[16] = { 0 };
+    ULONG rxLen = 0;
+    NTSTATUS status = L4ncAvdtpTransact(Ctx, startTx, sizeof(startTx), rx, sizeof(rx), &rxLen);
+    if (NT_SUCCESS(status)) {
+        Ctx->Status.StreamState = L4NC_STREAM_STREAMING;
+    }
+    return status;
+}
+
+NTSTATUS
+L4ncAvdtpSuspendStream(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx
+)
+{
+    if (Ctx->SignalingChannel == NULL || Ctx->Status.StreamState != L4NC_STREAM_STREAMING) {
+        return STATUS_SUCCESS;
+    }
+    UCHAR suspTx[3] = {
+        (UCHAR)((L4ncNextTxLabel(Ctx) << 4) | AVDTP_MSG_TYPE_COMMAND),
+        AVDTP_SIG_SUSPEND,
+        (UCHAR)((Ctx->Avdtp.ActiveRemoteSeid ? Ctx->Avdtp.ActiveRemoteSeid : 1) << 2)
+    };
+    UCHAR rx[16] = { 0 };
+    ULONG rxLen = 0;
+    NTSTATUS status = L4ncAvdtpTransact(Ctx, suspTx, sizeof(suspTx), rx, sizeof(rx), &rxLen);
+    if (NT_SUCCESS(status)) {
+        Ctx->Status.StreamState = L4NC_STREAM_SUSPENDED;
+    }
+    return status;
 }
 
 NTSTATUS
@@ -153,6 +302,10 @@ L4ncAvdtpSwitchCodec(
     NTSTATUS status = STATUS_SUCCESS;
     UCHAR sigBuf[32] = { 0 };
     ULONG sigLen = 0;
+
+    if (Ctx->Status.StreamState == L4NC_STREAM_STREAMING) {
+        (VOID)L4ncAvdtpSuspendStream(Ctx);
+    }
 
     if (Req->TargetCodec == L4NC_CODEC_LDAC) {
         status = L4ncAvdtpBuildSetConfigLdac(Ctx, Req, sigBuf, sizeof(sigBuf), &sigLen);
@@ -188,9 +341,10 @@ L4ncAvdtpSwitchCodec(
 
     Ctx->Status.ChannelMode = Req->ChannelMode ? Req->ChannelMode : L4NC_LDAC_CH_STEREO;
 
-    /* If signaling L2CAP channel is live, transmit AVDTP SET_CONFIGURATION */
     if (Ctx->SignalingChannel != NULL && sigLen > 0) {
-        status = L4ncL2capSendBuffer(Ctx, Ctx->SignalingChannel, sigBuf, sigLen);
+        UCHAR rx[16] = { 0 };
+        ULONG rxLen = 0;
+        status = L4ncAvdtpTransact(Ctx, sigBuf, sigLen, rx, sizeof(rx), &rxLen);
         if (NT_SUCCESS(status)) {
             Ctx->Status.StreamState = L4NC_STREAM_CONFIGURED;
             Ctx->Status.LastAvdtpError = 0;

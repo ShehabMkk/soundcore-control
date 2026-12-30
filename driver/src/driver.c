@@ -1,6 +1,8 @@
 #include <initguid.h>
 #include "driver.h"
 
+PL4NC_DEVICE_CONTEXT g_L4ncActiveDevice = NULL;
+
 #ifdef ALLOC_PRAGMA
 #pragma alloc_text(INIT, DriverEntry)
 #pragma alloc_text(PAGE, L4ncEvtDeviceAdd)
@@ -75,8 +77,13 @@ L4ncEvtDeviceAdd(
     PL4NC_DEVICE_CONTEXT ctx = L4ncGetDeviceContext(device);
     RtlZeroMemory(ctx, sizeof(*ctx));
     ctx->Device = device;
+    ctx->WdmFdo = WdfDeviceWdmGetDeviceObject(device);
+    ctx->WdmPdo = WdfDeviceWdmGetPhysicalDevice(device);
     ctx->BthIoTarget = WdfDeviceGetIoTarget(device);
     ctx->MediaOutMtu = 679; /* Safe default A2DP L2CAP MTU for 2-DH5/3-DH5 */
+    KeInitializeEvent(&ctx->Avdtp.RxEvent, NotificationEvent, FALSE);
+    KeInitializeSpinLock(&ctx->Avdtp.RxLock);
+    g_L4ncActiveDevice = ctx;
 
     status = WdfWaitLockCreate(WDF_NO_OBJECT_ATTRIBUTES, &ctx->StateLock);
     if (!NT_SUCCESS(status)) {

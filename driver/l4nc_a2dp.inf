@@ -24,7 +24,40 @@ l4nc_a2dp.sys = 1,,
 %DeviceDesc%=L4ncA2dp_Device, BTHENUM\{0000110b-0000-1000-8000-00805f9b34fb}
 
 [L4ncA2dp_Device.NT]
+Include=ks.inf,wdmaudio.inf
+Needs=KS.Registration,WDMAUDIO.Registration
 CopyFiles=Drivers_Dir
+AddReg=L4ncA2dp_Audio.AddReg
+
+[L4ncA2dp_Audio.AddReg]
+HKR,,AssociatedFilters,,"wdmaud,swmidi,redbook"
+HKR,,Driver,,l4nc_a2dp.sys
+HKR,Drivers,SubClasses,,"wave,mixer"
+HKR,Drivers\wave\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\mixer\wdmaud.drv,Driver,,wdmaud.drv
+HKR,Drivers\wave\wdmaud.drv,Description,,%DeviceDesc%
+HKR,Drivers\mixer\wdmaud.drv,Description,,%DeviceDesc%
+
+[L4ncA2dp_Device.NT.Interfaces]
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Wave%,L4ncA2dp.Interface.Wave
+AddInterface=%KSCATEGORY_RENDER%,%KSNAME_Wave%,L4ncA2dp.Interface.Wave
+AddInterface=%KSCATEGORY_REALTIME%,%KSNAME_Wave%,L4ncA2dp.Interface.Wave
+AddInterface=%KSCATEGORY_AUDIO%,%KSNAME_Topo%,L4ncA2dp.Interface.Topo
+AddInterface=%KSCATEGORY_TOPOLOGY%,%KSNAME_Topo%,L4ncA2dp.Interface.Topo
+
+[L4ncA2dp.Interface.Wave]
+AddReg=L4ncA2dp.I.Wave.AddReg
+
+[L4ncA2dp.I.Wave.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%WaveFriendlyName%
+
+[L4ncA2dp.Interface.Topo]
+AddReg=L4ncA2dp.I.Topo.AddReg
+
+[L4ncA2dp.I.Topo.AddReg]
+HKR,,CLSID,,%Proxy.CLSID%
+HKR,,FriendlyName,,%TopoFriendlyName%
 
 [Drivers_Dir]
 l4nc_a2dp.sys
@@ -48,6 +81,15 @@ KmdfLibraryVersion = 1.33
 [Strings]
 SPSVCINST_ASSOCSERVICE= 0x00000002
 ManufacturerName="Shehab Audio Labs"
-DiskName="Soundcore Liberty 4 NC LDAC Driver Disk"
-DeviceDesc="Soundcore Liberty 4 NC LDAC A2DP Driver"
-ServiceDesc="Soundcore Liberty 4 NC LDAC A2DP Service"
+DiskName="Soundcore LDAC A2DP Driver Disk"
+DeviceDesc="Soundcore LDAC A2DP Headphones"
+ServiceDesc="Soundcore LDAC A2DP Audio Service"
+Proxy.CLSID="{17CCA71B-ECD7-11D0-B908-00A0C9223196}"
+KSCATEGORY_AUDIO="{6994AD04-93EF-11D0-A3CC-00A0C9223196}"
+KSCATEGORY_RENDER="{65E8773E-8F56-11D0-A3B9-00A0C9223196}"
+KSCATEGORY_REALTIME="{EB115FFC-10C8-4964-831D-6DCB02E6F23F}"
+KSCATEGORY_TOPOLOGY="{DDA54A40-1E4C-11D1-A050-405705C10000}"
+KSNAME_Wave="WaveLdac"
+KSNAME_Topo="TopologyLdac"
+WaveFriendlyName="Soundcore LDAC WaveRT"
+TopoFriendlyName="Soundcore LDAC Headphones"

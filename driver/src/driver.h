@@ -9,6 +9,10 @@
 #include <bthddi.h>
 #include "../../shared/include/l4nc_ioctl.h"
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #define L4NC_POOL_TAG 'CN4L'
 #define L2CAP_PSM_AVDTP 0x0019
 
@@ -41,6 +45,12 @@ typedef struct _L4NC_AVDTP_STATE {
     UCHAR  RemoteSbcSeid;
     UCHAR  ActiveRemoteSeid;
     L4NC_SINK_CAPABILITIES SinkCaps;
+
+    /* Inbound signaling response synchronization */
+    KEVENT RxEvent;
+    KSPIN_LOCK RxLock;
+    UCHAR  RxBuf[512];
+    ULONG  RxLen;
 } L4NC_AVDTP_STATE, *PL4NC_AVDTP_STATE;
 
 typedef struct _L4NC_LDAC_ENCODER_CTX {
@@ -56,6 +66,8 @@ typedef struct _L4NC_LDAC_ENCODER_CTX {
 
 typedef struct _L4NC_DEVICE_CONTEXT {
     WDFDEVICE              Device;
+    PDEVICE_OBJECT         WdmFdo;
+    PDEVICE_OBJECT         WdmPdo;
     WDFIOTARGET            BthIoTarget;
     BTH_PROFILE_DRIVER_INTERFACE ProfileDrvInterface;
     BTH_ADDR               RemoteBtAddr;
@@ -68,9 +80,15 @@ typedef struct _L4NC_DEVICE_CONTEXT {
     L4NC_DRIVER_STATUS     Status;
     L4NC_AVDTP_STATE       Avdtp;
     L4NC_LDAC_ENCODER_CTX  LdacEnc;
+
+    /* Active WaveRT render stream ring buffer reference */
+    PVOID                  AudioStreamCtx;
 } L4NC_DEVICE_CONTEXT, *PL4NC_DEVICE_CONTEXT;
 
 WDF_DECLARE_CONTEXT_TYPE_WITH_NAME(L4NC_DEVICE_CONTEXT, L4ncGetDeviceContext)
+
+/* Global active device pointer for PortCls WaveRT bridge */
+extern PL4NC_DEVICE_CONTEXT g_L4ncActiveDevice;
 
 /* driver.c */
 DRIVER_INITIALIZE DriverEntry;
@@ -87,8 +105,19 @@ NTSTATUS L4ncL2capSendBuffer(
     _In_reads_bytes_(Length) PVOID Buffer,
     _In_ ULONG Length
 );
+NTSTATUS L4ncAvdtpTransact(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx,
+    _In_reads_bytes_(TxLen) PVOID TxBuf,
+    _In_ ULONG TxLen,
+    _Out_writes_bytes_(MaxRxLen) PUCHAR RxBuf,
+    _In_ ULONG MaxRxLen,
+    _Out_ PULONG OutRxLen
+);
 
 /* avdtp.c */
+NTSTATUS L4ncAvdtpDiscoverEndpoints(_In_ PL4NC_DEVICE_CONTEXT Ctx);
+NTSTATUS L4ncAvdtpStartStream(_In_ PL4NC_DEVICE_CONTEXT Ctx);
+NTSTATUS L4ncAvdtpSuspendStream(_In_ PL4NC_DEVICE_CONTEXT Ctx);
 NTSTATUS L4ncAvdtpBuildSetConfigLdac(
     _In_ PL4NC_DEVICE_CONTEXT Ctx,
     _In_ PL4NC_SET_CODEC_REQUEST Req,
@@ -119,3 +148,19 @@ NTSTATUS L4ncLdacEncodeAndPacketize(
     _In_ ULONG MaxOutLen,
     _Out_ PULONG OutLen
 );
+
+/* audio_wavert.cpp */
+NTSTATUS L4ncAudioRegisterSubdevices(
+    _In_ PDEVICE_OBJECT DeviceObject,
+    _In_ PIRP Irp,
+    _In_ PL4NC_DEVICE_CONTEXT Ctx
+);
+NTSTATUS L4ncAudioProcessPcmChunk(
+    _In_ PL4NC_DEVICE_CONTEXT Ctx,
+    _In_reads_bytes_(PcmBytes) const UCHAR* PcmData,
+    _In_ ULONG PcmBytes
+);
+
+#ifdef __cplusplus
+}
+#endif
