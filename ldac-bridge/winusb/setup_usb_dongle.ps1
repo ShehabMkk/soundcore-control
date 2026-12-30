@@ -1,4 +1,4 @@
-﻿<#
+<#
 .SYNOPSIS
 1-click elevated WinUSB binder for external USB Bluetooth dongles (Secure Boot stays ON).
 Uses Microsoft's built-in signed winusb.sys — no Zadig or WDK needed on the target PC.
