@@ -5,6 +5,8 @@ app/dist/
 
 # Release artifacts (upload to GitHub Releases instead)
 release/
+ldac-bridge/obj/
+ldac-bridge/um_shims/
 
 # Vendored third-party sources (fetched via scripts/fetch_libldac.ps1)
 driver/third_party/libldac/

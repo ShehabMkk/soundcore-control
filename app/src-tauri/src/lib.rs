@@ -31,6 +31,8 @@ struct AppState {
     app_settings: Mutex<AppSettings>,
     /// Pause auto-connect briefly while earbuds reboot Bluetooth (e.g. after LDAC toggle).
     auto_connect_paused_until: Mutex<Option<std::time::Instant>>,
+    /// Optional user-mode USB Bluetooth dongle LDAC streamer child process.
+    dongle_bridge: Mutex<Option<std::process::Child>>,
 }
 
 /// Without an address, this takes a connected device, and among several the one used last.
@@ -367,6 +369,124 @@ fn run_driver_installer(app: AppHandle, action: String) -> Result<(), String> {
     }
 }
 
+#[derive(serde::Serialize)]
+struct DongleStatus {
+    dongle_found: bool,
+    streaming: bool,
+    message: String,
+}
+
+#[cfg(windows)]
+fn resolve_bridge_exe(app: &AppHandle) -> Result<String, String> {
+    let res_dir = app
+        .path()
+        .resource_dir()
+        .map_err(|e| format!("Could not locate app resources: {e}"))?;
+    let exe = res_dir.join("bridge").join("soundcore-ldac-bridge.exe");
+    if !exe.exists() {
+        return Err(format!("LDAC dongle bridge not found at {}", exe.display()));
+    }
+    Ok(exe.to_string_lossy().trim_start_matches(r"\\?\").to_string())
+}
+
+#[tauri::command]
+async fn probe_ldac_dongle(app: AppHandle, state: State<'_, AppState>) -> Result<DongleStatus, String> {
+    let streaming = state.dongle_bridge.lock().as_mut().is_some_and(|c| c.try_wait().ok().flatten().is_none());
+    #[cfg(windows)]
+    {
+        let exe = resolve_bridge_exe(&app)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            use std::os::windows::process::CommandExt;
+            use std::process::Command;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let out = Command::new(&exe)
+                .arg("--probe")
+                .creation_flags(CREATE_NO_WINDOW)
+                .output()
+                .map_err(|e| e.to_string())?;
+            let json: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+            Ok(DongleStatus {
+                dongle_found: json["dongle_found"].as_bool().unwrap_or(false),
+                streaming,
+                message: json["message"]
+                    .as_str()
+                    .unwrap_or("No WinUSB Bluetooth dongle detected")
+                    .to_string(),
+            })
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        Ok(DongleStatus {
+            dongle_found: false,
+            streaming,
+            message: "USB Dongle LDAC Bridge is Windows-only".to_string(),
+        })
+    }
+}
+
+#[tauri::command]
+fn start_ldac_dongle(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    mac: String,
+    quality: String,
+    sample_rate_hz: u32,
+) -> Result<DongleStatus, String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Command;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+        let exe = resolve_bridge_exe(&app)?;
+        let mut guard = state.dongle_bridge.lock();
+        if let Some(mut old) = guard.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+        let child = Command::new(&exe)
+            .args([
+                "--mac",
+                &mac,
+                "--quality",
+                &quality,
+                "--rate",
+                &sample_rate_hz.to_string(),
+            ])
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map_err(|e| format!("Failed to start LDAC dongle bridge: {e}"))?;
+        *guard = Some(child);
+        Ok(DongleStatus {
+            dongle_found: true,
+            streaming: true,
+            message: format!("Streaming LDAC ({sample_rate_hz} Hz) via USB Bluetooth dongle"),
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (app, state, mac, quality, sample_rate_hz);
+        Err("USB Dongle LDAC Bridge is Windows-only".to_string())
+    }
+}
+
+#[tauri::command]
+fn stop_ldac_dongle(state: State<'_, AppState>) -> DongleStatus {
+    if let Some(mut child) = state.dongle_bridge.lock().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+    DongleStatus {
+        dongle_found: true,
+        streaming: false,
+        message: "USB Dongle LDAC stream stopped".to_string(),
+    }
+}
+
 #[tauri::command]
 fn open_main_window(app: AppHandle) {
     panel::hide(&app);
@@ -456,6 +576,7 @@ pub fn run() {
             earbuds: std::sync::Arc::new(Mutex::new(EarbudClient::default())),
             app_settings: Mutex::new(initial_settings),
             auto_connect_paused_until: Mutex::new(None),
+            dongle_bridge: Mutex::new(None),
         })
         .manage(panel::PanelState::default())
         .on_window_event(|window, event| {
@@ -569,6 +690,9 @@ pub fn run() {
             check_for_updates,
             open_release_url,
             run_driver_installer,
+            probe_ldac_dongle,
+            start_ldac_dongle,
+            stop_ldac_dongle,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Soundcore Control")

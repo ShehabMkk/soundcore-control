@@ -278,6 +278,46 @@ export function SettingsPage({ e }: { e: Earbuds }) {
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
+  const [dongleStatus, setDongleStatus] = useState<{
+    dongle_found: boolean;
+    streaming: boolean;
+    message: string;
+  } | null>(null);
+
+  const handleProbeDongle = async () => {
+    try {
+      const st = await invoke<{ dongle_found: boolean; streaming: boolean; message: string }>(
+        "probe_ldac_dongle"
+      );
+      setDongleStatus(st);
+    } catch (err) {
+      setUpdateError(String(err));
+    }
+  };
+
+  const handleToggleDongleStream = async () => {
+    try {
+      if (dongleStatus?.streaming) {
+        const st = await invoke<{ dongle_found: boolean; streaming: boolean; message: string }>(
+          "stop_ldac_dongle"
+        );
+        setDongleStatus(st);
+      } else {
+        if (!earbuds.bt_address || earbuds.bt_address === "--") {
+          setUpdateError("Connect your earbuds first so we know their Bluetooth address.");
+          return;
+        }
+        const q = e.quality === "Hq990" ? "hq" : e.quality === "Sq660" ? "sq" : e.quality === "Mq330" ? "mq" : "abr";
+        const st = await invoke<{ dongle_found: boolean; streaming: boolean; message: string }>(
+          "start_ldac_dongle",
+          { mac: earbuds.bt_address, quality: q, sampleRateHz: e.sampleRate }
+        );
+        setDongleStatus(st);
+      }
+    } catch (err) {
+      setUpdateError(String(err));
+    }
+  };
 
   const handleCheckUpdates = async () => {
     setCheckingUpdate(true);
@@ -378,7 +418,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.2.4"}
+                : "Current version v0.3.0"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -402,29 +442,56 @@ export function SettingsPage({ e }: { e: Earbuds }) {
         </div>
       </div>
       {windows && (
-        <div className="option">
-          <div>
-            <h3>Windows LDAC A2DP driver</h3>
-            <p>
-              {driver.driver_installed
-                ? "Installed and running (l4nc_a2dp.sys)"
-                : "Optional kernel driver (requires Administrator & Test Signing Mode)"}
-            </p>
+        <>
+          <header>
+            <h3>LDAC on Windows — Choose your method</h3>
+          </header>
+          <div className="option">
+            <div>
+              <h3>Method 1: USB Bluetooth Dongle (Secure Boot ON)</h3>
+              <p>
+                {dongleStatus
+                  ? dongleStatus.message
+                  : "Bind a USB Bluetooth 5.0+ dongle to Microsoft WinUSB via Zadig, then stream LDAC 990 kbps without disabling Secure Boot."}
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button type="button" className="quiet" onClick={() => void handleProbeDongle()}>
+                Check dongle
+              </button>
+              <button
+                type="button"
+                className={dongleStatus?.streaming ? "quiet" : "primary"}
+                onClick={() => void handleToggleDongleStream()}
+              >
+                {dongleStatus?.streaming ? "Stop LDAC" : "Start LDAC"}
+              </button>
+            </div>
           </div>
-          <div style={{ display: "flex", gap: 8 }}>
-            <button
-              type="button"
-              className="quiet"
-              onClick={() =>
-                void invoke("run_driver_installer", {
-                  action: driver.driver_installed ? "Uninstall" : "Install",
-                }).catch((err) => setUpdateError(String(err)))
-              }
-            >
-              {driver.driver_installed ? "Uninstall driver" : "Install LDAC driver"}
-            </button>
+          <div className="option">
+            <div>
+              <h3>Method 2: Internal Bluetooth Kernel Driver (Secure Boot OFF)</h3>
+              <p>
+                {driver.driver_installed
+                  ? "Installed and running (l4nc_a2dp.sys)"
+                  : "Uses your laptop's built-in Bluetooth. Requires Administrator & disabling Secure Boot (Test Signing Mode)."}
+              </p>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="quiet"
+                onClick={() =>
+                  void invoke("run_driver_installer", {
+                    action: driver.driver_installed ? "Uninstall" : "Install",
+                  }).catch((err) => setUpdateError(String(err)))
+                }
+              >
+                {driver.driver_installed ? "Uninstall driver" : "Install LDAC driver"}
+              </button>
+            </div>
           </div>
-        </div>
+        </>
       )}
       <header>
         <h3>About your {headphones ? "headphones" : "earbuds"}</h3>
