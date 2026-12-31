@@ -6,7 +6,7 @@
 
 static uint8_t g_l2capId = 1;
 
-static bool L2capOpenChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t* outRemoteCid)
+bool L2capOpenChannelPsm(USB_HCI_CTX* ctx, uint16_t psm, uint16_t localCid, uint16_t* outRemoteCid)
 {
     uint8_t req[8];
     uint8_t id = g_l2capId++;
@@ -14,8 +14,8 @@ static bool L2capOpenChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t* outR
     req[0] = 0x02;
     req[1] = id;
     req[2] = 0x04; req[3] = 0x00;
-    req[4] = (uint8_t)(L2CAP_PSM_AVDTP & 0xFF);
-    req[5] = (uint8_t)((L2CAP_PSM_AVDTP >> 8) & 0xFF);
+    req[4] = (uint8_t)(psm & 0xFF);
+    req[5] = (uint8_t)((psm >> 8) & 0xFF);
     req[6] = (uint8_t)(localCid & 0xFF);
     req[7] = (uint8_t)((localCid >> 8) & 0xFF);
 
@@ -68,6 +68,24 @@ static bool L2capOpenChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t* outR
 
     *outRemoteCid = remoteCid;
     return true;
+}
+
+void L2capCloseChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t remoteCid)
+{
+    uint8_t disc[8];
+    disc[0] = 0x06; /* Disconnection Request */
+    disc[1] = g_l2capId++;
+    disc[2] = 0x04; disc[3] = 0x00;
+    disc[4] = (uint8_t)(remoteCid & 0xFF);
+    disc[5] = (uint8_t)((remoteCid >> 8) & 0xFF);
+    disc[6] = (uint8_t)(localCid & 0xFF);
+    disc[7] = (uint8_t)((localCid >> 8) & 0xFF);
+    UsbHciSendAcl(ctx, ctx->AclHandle, L2CAP_CID_SIGNALING, disc, sizeof(disc));
+}
+
+static bool L2capOpenChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t* outRemoteCid)
+{
+    return L2capOpenChannelPsm(ctx, L2CAP_PSM_AVDTP, localCid, outRemoteCid);
 }
 
 static bool AvdtpCmd(USB_HCI_CTX* ctx, const uint8_t* tx, uint16_t txLen, uint8_t* rx, uint16_t maxRx, uint16_t* outLen)

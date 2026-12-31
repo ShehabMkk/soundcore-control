@@ -40,6 +40,8 @@ typedef struct _USB_HCI_CTX {
     uint8_t                 AvdtpTxLabel;
     uint8_t                 RemoteLdacSeid;
     uint8_t                 RemoteAacSeid;
+    CRITICAL_SECTION        AclOutLock;
+    bool                    AclOutLockInit;
 } USB_HCI_CTX;
 
 typedef struct _BRIDGE_CONFIG {
@@ -64,8 +66,14 @@ bool UsbHciLoadRealtekFirmware(USB_HCI_CTX* ctx);
 void UsbHciScanDevices(USB_HCI_CTX* ctx);
 
 /* l2cap_avdtp.c */
+bool L2capOpenChannelPsm(USB_HCI_CTX* ctx, uint16_t psm, uint16_t localCid, uint16_t* outRemoteCid);
+void L2capCloseChannel(USB_HCI_CTX* ctx, uint16_t localCid, uint16_t remoteCid);
 bool AvdtpConnectAndStartLdac(USB_HCI_CTX* ctx, const BRIDGE_CONFIG* cfg);
 bool AvdtpSendRtpLdac(USB_HCI_CTX* ctx, uint16_t seq, uint32_t ts, uint8_t frameCount, const uint8_t* ldacBytes, uint16_t ldacLen);
+
+/* rfcomm_tunnel.c */
+bool RfcommTunnelStart(USB_HCI_CTX* ctx, volatile LONG* runningFlag);
+void RfcommTunnelStop(void);
 
 /* wasapi_capture.cpp */
 typedef void (*PCM_CALLBACK)(const uint8_t* pcmData, uint32_t byteLen, void* userCtx);

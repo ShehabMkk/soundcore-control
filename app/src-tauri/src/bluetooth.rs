@@ -59,23 +59,39 @@ mod winrt_rfcomm {
         BLUETOOTH_DEVICE_INFO, BLUETOOTH_DEVICE_SEARCH_PARAMS,
     };
 
+    enum RfcommTransport {
+        WinRt {
+            device: BluetoothDevice,
+            socket: StreamSocket,
+            reader: DataReader,
+            writer: DataWriter,
+        },
+        DongleTcp(parking_lot::Mutex<std::net::TcpStream>),
+    }
+
     pub struct RfcommConnection {
-        device: BluetoothDevice,
-        socket: StreamSocket,
-        reader: DataReader,
-        writer: DataWriter,
+        transport: RfcommTransport,
         pub model: Model,
         pub device_name: String,
         pub address: String,
     }
 
-    // StreamSocket/DataReader/DataWriter are agile WinRT objects safe to move across threads
+    // StreamSocket/DataReader/DataWriter and Mutex<TcpStream> are safe to move across threads
     unsafe impl Send for RfcommConnection {}
 
     impl Drop for RfcommConnection {
         fn drop(&mut self) {
-            let _ = self.socket.Close();
+            if let RfcommTransport::WinRt { socket, .. } = &self.transport {
+                let _ = socket.Close();
+            }
         }
+    }
+
+    fn dongle_tunnel_available() -> bool {
+        use std::net::{SocketAddr, TcpStream};
+        use std::time::Duration;
+        let addr: SocketAddr = "127.0.0.1:47394".parse().unwrap();
+        TcpStream::connect_timeout(&addr, Duration::from_millis(120)).is_ok()
     }
 
     fn format_bt_addr(addr: u64) -> String {
@@ -106,10 +122,19 @@ mod winrt_rfcomm {
 
             let handle = BluetoothFindFirstDevice(&search_params, &mut dev_info);
             if handle.is_null() {
+                if dongle_tunnel_available() {
+                    return Ok(vec![PairedDevice {
+                        address: "USB-DONGLE".to_string(),
+                        name: "soundcore Liberty 4 NC".to_string(),
+                        model: Model::Liberty4Nc,
+                        connected: true,
+                    }]);
+                }
                 return Err(BluetoothError::DeviceNotFound);
             }
 
             let mut found = Vec::new();
+            let dongle_up = dongle_tunnel_available();
             loop {
                 let name_len = dev_info
                     .szName
@@ -122,7 +147,7 @@ mod winrt_rfcomm {
                         address: format_bt_addr(dev_info.Address.Anonymous.ullLong),
                         name,
                         model,
-                        connected: dev_info.fConnected != 0,
+                        connected: dev_info.fConnected != 0 || dongle_up,
                     });
                 }
                 if BluetoothFindNextDevice(handle, &mut dev_info) == 0 {
@@ -130,6 +155,14 @@ mod winrt_rfcomm {
                 }
             }
             BluetoothFindDeviceClose(handle);
+            if found.is_empty() && dongle_up {
+                found.push(PairedDevice {
+                    address: "USB-DONGLE".to_string(),
+                    name: "soundcore Liberty 4 NC".to_string(),
+                    model: Model::Liberty4Nc,
+                    connected: true,
+                });
+            }
             Ok(found)
         }
     }
@@ -150,6 +183,23 @@ mod winrt_rfcomm {
         }
 
         pub fn connect(target: PairedDevice) -> Result<Self, BluetoothError> {
+            use std::net::{SocketAddr, TcpStream};
+            use std::time::Duration;
+
+            /* Prefer the USB Dongle RFCOMM tunnel if LDAC dongle bridge is active! */
+            let tunnel_addr: SocketAddr = "127.0.0.1:47394".parse().unwrap();
+            if let Ok(stream) = TcpStream::connect_timeout(&tunnel_addr, Duration::from_millis(200)) {
+                let _ = stream.set_read_timeout(Some(Duration::from_secs(3)));
+                let _ = stream.set_write_timeout(Some(Duration::from_secs(2)));
+                let _ = stream.set_nodelay(true);
+                return Ok(Self {
+                    transport: RfcommTransport::DongleTcp(parking_lot::Mutex::new(stream)),
+                    model: target.model,
+                    device_name: target.name,
+                    address: target.address,
+                });
+            }
+
             let bt_addr = u64::from_str_radix(&target.address.replace(':', ""), 16)
                 .map_err(|_| BluetoothError::DeviceNotFound)?;
             let model = target.model;
@@ -230,10 +280,12 @@ mod winrt_rfcomm {
                 .map_err(|e| BluetoothError::ConnectFailed(e.to_string()))?;
 
             Ok(Self {
-                device,
-                socket,
-                reader,
-                writer,
+                transport: RfcommTransport::WinRt {
+                    device,
+                    socket,
+                    reader,
+                    writer,
+                },
                 model,
                 device_name: target.name,
                 address: target.address,
@@ -241,22 +293,50 @@ mod winrt_rfcomm {
         }
 
         pub fn is_connected(&self) -> bool {
-            self.device
-                .ConnectionStatus()
-                .map(|s| s == BluetoothConnectionStatus::Connected)
-                .unwrap_or(false)
+            match &self.transport {
+                RfcommTransport::WinRt { device, .. } => device
+                    .ConnectionStatus()
+                    .map(|s| s == BluetoothConnectionStatus::Connected)
+                    .unwrap_or(false),
+                RfcommTransport::DongleTcp(m) => {
+                    let s = m.lock();
+                    let _ = s.set_nonblocking(true);
+                    let mut b = [0u8; 1];
+                    let alive = match s.peek(&mut b) {
+                        Ok(0) => false,
+                        Ok(_) => true,
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => true,
+                        Err(_) => false,
+                    };
+                    let _ = s.set_nonblocking(false);
+                    alive
+                }
+            }
         }
 
         pub fn send_raw(&self, data: &[u8]) -> Result<(), BluetoothError> {
-            self.writer
-                .WriteBytes(data)
-                .map_err(|e| BluetoothError::IoError(e.to_string()))?;
-            self.writer
-                .StoreAsync()
-                .map_err(|e| BluetoothError::IoError(e.to_string()))?
-                .join()
-                .map_err(|e| BluetoothError::IoError(e.to_string()))?;
-            Ok(())
+            match &self.transport {
+                RfcommTransport::WinRt { writer, .. } => {
+                    writer
+                        .WriteBytes(data)
+                        .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                    writer
+                        .StoreAsync()
+                        .map_err(|e| BluetoothError::IoError(e.to_string()))?
+                        .join()
+                        .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                    Ok(())
+                }
+                RfcommTransport::DongleTcp(m) => {
+                    use std::io::Write;
+                    let mut s = m.lock();
+                    s.write_all(data)
+                        .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                    s.flush()
+                        .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                    Ok(())
+                }
+            }
         }
 
         pub fn recv_packet(&self) -> Result<InboundPacket, BluetoothError> {
@@ -270,43 +350,61 @@ mod winrt_rfcomm {
 
             // Accumulate RFCOMM chunks with a 3-second timeout per read
             for _ in 0..8 {
-                let op = self
-                    .reader
-                    .LoadAsync(512)
-                    .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                let chunk: Vec<u8> = match &self.transport {
+                    RfcommTransport::WinRt { reader, .. } => {
+                        let op = reader
+                            .LoadAsync(512)
+                            .map_err(|e| BluetoothError::IoError(e.to_string()))?;
 
-                let done = Arc::new(AtomicBool::new(false));
-                let done_clone = done.clone();
-                let op_cancel = op.clone();
-                std::thread::spawn(move || {
-                    for _ in 0..30 {
-                        if done_clone.load(Ordering::Relaxed) {
-                            return;
+                        let done = Arc::new(AtomicBool::new(false));
+                        let done_clone = done.clone();
+                        let op_cancel = op.clone();
+                        std::thread::spawn(move || {
+                            for _ in 0..30 {
+                                if done_clone.load(Ordering::Relaxed) {
+                                    return;
+                                }
+                                std::thread::sleep(Duration::from_millis(100));
+                            }
+                            if !done_clone.load(Ordering::Relaxed) {
+                                let _ = op_cancel.Cancel();
+                            }
+                        });
+
+                        let res = op.join();
+                        done.store(true, Ordering::Relaxed);
+
+                        let loaded = res.map_err(|e| {
+                            BluetoothError::IoError(format!("read timed out or aborted: {e}"))
+                        })?;
+
+                        if loaded == 0 {
+                            return Err(BluetoothError::IoError(
+                                "connection closed by earbuds".to_string(),
+                            ));
                         }
-                        std::thread::sleep(Duration::from_millis(100));
+
+                        let mut buf = vec![0u8; loaded as usize];
+                        reader
+                            .ReadBytes(&mut buf)
+                            .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                        buf
                     }
-                    if !done_clone.load(Ordering::Relaxed) {
-                        let _ = op_cancel.Cancel();
+                    RfcommTransport::DongleTcp(m) => {
+                        use std::io::Read;
+                        let mut buf = [0u8; 512];
+                        let n = m
+                            .lock()
+                            .read(&mut buf)
+                            .map_err(|e| BluetoothError::IoError(format!("dongle RFCOMM read failed: {e}")))?;
+                        if n == 0 {
+                            return Err(BluetoothError::IoError(
+                                "connection closed by earbuds".to_string(),
+                            ));
+                        }
+                        buf[..n].to_vec()
                     }
-                });
-
-                let res = op.join();
-                done.store(true, Ordering::Relaxed);
-
-                let loaded = res.map_err(|e| {
-                    BluetoothError::IoError(format!("read timed out or aborted: {e}"))
-                })?;
-
-                if loaded == 0 {
-                    return Err(BluetoothError::IoError(
-                        "connection closed by earbuds".to_string(),
-                    ));
-                }
-
-                let mut chunk = vec![0u8; loaded as usize];
-                self.reader
-                    .ReadBytes(&mut chunk)
-                    .map_err(|e| BluetoothError::IoError(e.to_string()))?;
+                };
                 eprintln!("[L4NC RFCOMM RX] {} bytes: {:02X?}", chunk.len(), &chunk[..chunk.len().min(32)]);
                 acc.extend_from_slice(&chunk);
 

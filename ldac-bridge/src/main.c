@@ -192,6 +192,9 @@ int main(int argc, char** argv)
         return 4;
     }
 
+    /* Open simultaneous RFCOMM control channel over the SAME USB Dongle for ANC/EQ/Battery! */
+    RfcommTunnelStart(&hci, &cfg.Running);
+
     HANDLE_LDAC_BT hLdac = ldacBT_get_handle();
     int fmt = (cfg.BitsPerSample == 24) ? LDACBT_SMPL_FMT_S24 : LDACBT_SMPL_FMT_S16;
     if (!hLdac || ldacBT_init_handle_encode(hLdac, hci.MediaMtu, cfg.LdacEqmid, LDACBT_CHANNEL_MODE_STEREO, fmt, (int)cfg.SampleRateHz) != 0) {
@@ -219,6 +222,7 @@ int main(int argc, char** argv)
     WasapiRunLoopbackCapture(cfg.SampleRateHz, cfg.BitsPerSample, &cfg.Running, OnPcmCaptured, &st);
 
     InterlockedExchange(&cfg.Running, 0);
+    RfcommTunnelStop();
     if (hEvtThread) {
         WaitForSingleObject(hEvtThread, 1000);
         CloseHandle(hEvtThread);

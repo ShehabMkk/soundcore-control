@@ -1,3 +1,8 @@
+; Stop any running LDAC dongle bridge before overwriting files during upgrade
+!macro NSIS_HOOK_PREINSTALL
+  nsExec::ExecToLog 'taskkill /F /IM soundcore-ldac-bridge.exe'
+!macroend
+
 ; Sleek LDAC method chooser during Soundcore Control Setup
 
 !macro NSIS_HOOK_POSTINSTALL

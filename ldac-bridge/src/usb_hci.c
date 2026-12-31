@@ -95,6 +95,8 @@ bool UsbHciFindAndOpen(USB_HCI_CTX* ctx)
     memset(ctx, 0, sizeof(*ctx));
     ctx->DevHandle = INVALID_HANDLE_VALUE;
     ctx->MediaMtu = 679;
+    InitializeCriticalSection(&ctx->AclOutLock);
+    ctx->AclOutLockInit = true;
 
     HDEVINFO devs = SetupDiGetClassDevsA(
         &GUID_DEVINTERFACE_USB_DEVICE_LOCAL,
@@ -143,6 +145,10 @@ void UsbHciClose(USB_HCI_CTX* ctx)
     if (ctx->DevHandle != INVALID_HANDLE_VALUE && ctx->DevHandle != NULL) {
         CloseHandle(ctx->DevHandle);
         ctx->DevHandle = INVALID_HANDLE_VALUE;
+    }
+    if (ctx->AclOutLockInit) {
+        DeleteCriticalSection(&ctx->AclOutLock);
+        ctx->AclOutLockInit = false;
     }
 }
 
@@ -194,7 +200,10 @@ bool UsbHciSendAcl(USB_HCI_CTX* ctx, uint16_t handle, uint16_t cid, const uint8_
     memcpy(pkt + 8, payload, len);
 
     ULONG transferred = 0;
-    return WinUsb_WritePipe(ctx->WinUsb, ctx->AclOutPipe, pkt, (ULONG)(len + 8), &transferred, NULL) != FALSE;
+    if (ctx->AclOutLockInit) EnterCriticalSection(&ctx->AclOutLock);
+    BOOL ok = WinUsb_WritePipe(ctx->WinUsb, ctx->AclOutPipe, pkt, (ULONG)(len + 8), &transferred, NULL);
+    if (ctx->AclOutLockInit) LeaveCriticalSection(&ctx->AclOutLock);
+    return ok != FALSE;
 }
 
 bool UsbHciReadAcl(USB_HCI_CTX* ctx, uint16_t* outCid, uint8_t* outPayload, uint16_t maxLen, uint16_t* outLen, DWORD timeoutMs)
