@@ -303,14 +303,10 @@ export function SettingsPage({ e }: { e: Earbuds }) {
         );
         setDongleStatus(st);
       } else {
-        if (!earbuds.bt_address || earbuds.bt_address === "--") {
-          setUpdateError("Connect your earbuds first so we know their Bluetooth address.");
-          return;
-        }
         const q = e.quality === "Hq990" ? "hq" : e.quality === "Sq660" ? "sq" : e.quality === "Mq330" ? "mq" : "abr";
         const st = await invoke<{ dongle_found: boolean; streaming: boolean; message: string }>(
           "start_ldac_dongle",
-          { mac: earbuds.bt_address, quality: q, sampleRateHz: e.sampleRate }
+          { mac: earbuds.bt_address || "", quality: q, sampleRateHz: e.sampleRate }
         );
         setDongleStatus(st);
       }
@@ -420,7 +416,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.3.4"}
+                : "Current version v0.3.5"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
@@ -485,7 +481,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
             <div>
               <h3>Method 2: Internal Bluetooth Kernel Driver (Secure Boot OFF)</h3>
               <p>
-                {driver.driver_installed
+                {driver.driver_installed && driver.stream_state !== "USB Dongle (WinUSB)"
                   ? "Installed and running (l4nc_a2dp.sys)"
                   : "Uses your laptop's built-in Bluetooth. Requires Administrator & disabling Secure Boot (Test Signing Mode)."}
               </p>
@@ -496,11 +492,16 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 className="quiet"
                 onClick={() =>
                   void invoke("run_driver_installer", {
-                    action: driver.driver_installed ? "Uninstall" : "Install",
+                    action:
+                      driver.driver_installed && driver.stream_state !== "USB Dongle (WinUSB)"
+                        ? "Uninstall"
+                        : "Install",
                   }).catch((err) => setUpdateError(String(err)))
                 }
               >
-                {driver.driver_installed ? "Uninstall driver" : "Install LDAC driver"}
+                {driver.driver_installed && driver.stream_state !== "USB Dongle (WinUSB)"
+                  ? "Uninstall driver"
+                  : "Install LDAC driver"}
               </button>
             </div>
           </div>

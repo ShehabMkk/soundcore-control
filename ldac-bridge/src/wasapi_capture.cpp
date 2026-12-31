@@ -1,8 +1,132 @@
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#ifndef NTDDI_VERSION
+#define NTDDI_VERSION 0x0A00000E
+#endif
 #include "bridge.h"
 #include <mmdeviceapi.h>
 #include <audioclient.h>
+#include <audioclientactivationparams.h>
+#include <endpointvolume.h>
 #include <ksmedia.h>
+#include <stdio.h>
 #include <vector>
+
+/*
+ * Completion handler for Windows 11 Process Loopback (ActivateAudioInterfaceAsync).
+ * Captures all system audio BEFORE the laptop speaker hardware mute, allowing us
+ * to mute the physical laptop speakers while streaming 100% full-volume LDAC!
+ */
+class ProcessLoopbackHandler : public IActivateAudioInterfaceCompletionHandler
+{
+public:
+    LONG RefCount = 1;
+    HANDLE DoneEvent = NULL;
+    HRESULT ActivateResult = E_FAIL;
+    IAudioClient* Client = NULL;
+
+    ProcessLoopbackHandler() { DoneEvent = CreateEventW(NULL, TRUE, FALSE, NULL); }
+    ~ProcessLoopbackHandler() { if (DoneEvent) CloseHandle(DoneEvent); }
+
+    ULONG STDMETHODCALLTYPE AddRef() override { return (ULONG)InterlockedIncrement(&RefCount); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        ULONG r = (ULONG)InterlockedDecrement(&RefCount);
+        if (r == 0) delete this;
+        return r;
+    }
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** ppv) override {
+        if (!ppv) return E_POINTER;
+        if (riid == __uuidof(IUnknown) || riid == __uuidof(IActivateAudioInterfaceCompletionHandler)) {
+            *ppv = static_cast<IActivateAudioInterfaceCompletionHandler*>(this);
+            AddRef();
+            return S_OK;
+        }
+        *ppv = NULL;
+        return E_NOINTERFACE;
+    }
+    HRESULT STDMETHODCALLTYPE ActivateCompleted(IActivateAudioInterfaceAsyncOperation* op) override {
+        IUnknown* unk = NULL;
+        HRESULT hrActivate = E_FAIL;
+        if (SUCCEEDED(op->GetActivateResult(&hrActivate, &unk)) && SUCCEEDED(hrActivate) && unk) {
+            ActivateResult = unk->QueryInterface(__uuidof(IAudioClient), (void**)&Client);
+            unk->Release();
+        } else {
+            ActivateResult = hrActivate;
+        }
+        SetEvent(DoneEvent);
+        return S_OK;
+    }
+};
+
+static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** outClient, uint32_t* outRate, uint32_t* outChannels)
+{
+    AUDIOCLIENT_ACTIVATION_PARAMS params = {};
+    params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
+    params.ProcessLoopbackParams.TargetProcessId = GetCurrentProcessId();
+    params.ProcessLoopbackParams.ProcessLoopbackMode = PROCESS_LOOPBACK_MODE_EXCLUDE_TARGET_PROCESS_TREE;
+
+    PROPVARIANT pv;
+    PropVariantInit(&pv);
+    pv.vt = VT_BLOB;
+    pv.blob.cbSize = sizeof(params);
+    pv.blob.pBlobData = (BYTE*)&params;
+
+    ProcessLoopbackHandler* handler = new ProcessLoopbackHandler();
+    IActivateAudioInterfaceAsyncOperation* op = NULL;
+    HRESULT hr = ActivateAudioInterfaceAsync(
+        VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
+        __uuidof(IAudioClient),
+        &pv,
+        handler,
+        &op
+    );
+    if (FAILED(hr) || !op) {
+        handler->Release();
+        return false;
+    }
+
+    WaitForSingleObject(handler->DoneEvent, 3000);
+    op->Release();
+
+    IAudioClient* client = handler->Client;
+    HRESULT actHr = handler->ActivateResult;
+    handler->Release();
+
+    if (FAILED(actHr) || !client) {
+        return false;
+    }
+
+    WAVEFORMATEXTENSIBLE wfx = {};
+    wfx.Format.wFormatTag = WAVE_FORMAT_EXTENSIBLE;
+    wfx.Format.nChannels = 2;
+    wfx.Format.nSamplesPerSec = targetSampleRate;
+    wfx.Format.wBitsPerSample = 32;
+    wfx.Format.nBlockAlign = (wfx.Format.nChannels * wfx.Format.wBitsPerSample) / 8;
+    wfx.Format.nAvgBytesPerSec = wfx.Format.nSamplesPerSec * wfx.Format.nBlockAlign;
+    wfx.Format.cbSize = sizeof(WAVEFORMATEXTENSIBLE) - sizeof(WAVEFORMATEX);
+    wfx.Samples.wValidBitsPerSample = 32;
+    wfx.dwChannelMask = SPEAKER_FRONT_LEFT | SPEAKER_FRONT_RIGHT;
+    wfx.SubFormat = KSDATAFORMAT_SUBTYPE_IEEE_FLOAT;
+
+    hr = client->Initialize(
+        AUDCLNT_SHAREMODE_SHARED,
+        AUDCLNT_STREAMFLAGS_LOOPBACK | AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY,
+        200000, /* 20ms */
+        0,
+        (const WAVEFORMATEX*)&wfx,
+        NULL
+    );
+    if (FAILED(hr)) {
+        client->Release();
+        return false;
+    }
+
+    *outClient = client;
+    *outRate = targetSampleRate;
+    *outChannels = 2;
+    return true;
+}
 
 extern "C" int WasapiRunLoopbackCapture(
     uint32_t targetSampleRate,
@@ -12,39 +136,56 @@ extern "C" int WasapiRunLoopbackCapture(
     void* userCtx
 )
 {
-    (void)targetSampleRate;
     HRESULT hr = CoInitializeEx(NULL, COINIT_MULTITHREADED);
     if (FAILED(hr)) return -1;
 
     IMMDeviceEnumerator* enumerator = NULL;
     IMMDevice* device = NULL;
+    IAudioEndpointVolume* speakerVol = NULL;
     IAudioClient* audioClient = NULL;
     IAudioCaptureClient* captureClient = NULL;
     WAVEFORMATEX* mixFmt = NULL;
+    BOOL prevMute = FALSE;
+    bool mutedSpeakers = false;
+    uint32_t srcRate = targetSampleRate;
+    uint32_t srcChannels = 2;
 
-    hr = CoCreateInstance(
-        __uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
+    CoCreateInstance(__uuidof(MMDeviceEnumerator), NULL, CLSCTX_ALL,
         __uuidof(IMMDeviceEnumerator), (void**)&enumerator);
-    if (FAILED(hr)) goto cleanup;
+    if (enumerator) {
+        enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
+    }
 
-    hr = enumerator->GetDefaultAudioEndpoint(eRender, eConsole, &device);
-    if (FAILED(hr)) goto cleanup;
-
-    hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&audioClient);
-    if (FAILED(hr)) goto cleanup;
-
-    hr = audioClient->GetMixFormat(&mixFmt);
-    if (FAILED(hr)) goto cleanup;
-
-    hr = audioClient->Initialize(
-        AUDCLNT_SHAREMODE_SHARED,
-        AUDCLNT_STREAMFLAGS_LOOPBACK,
-        200000, /* 20ms buffer */
-        0,
-        mixFmt,
-        NULL
-    );
-    if (FAILED(hr)) goto cleanup;
+    /* Try Windows 11 Process Loopback first so we can safely mute laptop speakers! */
+    if (TryStartProcessLoopback(targetSampleRate, &audioClient, &srcRate, &srcChannels)) {
+        fprintf(stderr, "[WASAPI] Process Loopback active at %u Hz (muting laptop speakers).\n", srcRate);
+        if (device && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, NULL, (void**)&speakerVol))) {
+            if (SUCCEEDED(speakerVol->GetMute(&prevMute)) && !prevMute) {
+                if (SUCCEEDED(speakerVol->SetMute(TRUE, NULL))) {
+                    mutedSpeakers = true;
+                }
+            }
+        }
+    } else {
+        /* Fallback to standard endpoint loopback + software resampler */
+        if (!device) goto cleanup;
+        hr = device->Activate(__uuidof(IAudioClient), CLSCTX_ALL, NULL, (void**)&audioClient);
+        if (FAILED(hr)) goto cleanup;
+        hr = audioClient->GetMixFormat(&mixFmt);
+        if (FAILED(hr)) goto cleanup;
+        srcRate = mixFmt->nSamplesPerSec;
+        srcChannels = mixFmt->nChannels >= 2 ? 2 : 1;
+        hr = audioClient->Initialize(
+            AUDCLNT_SHAREMODE_SHARED,
+            AUDCLNT_STREAMFLAGS_LOOPBACK,
+            200000,
+            0,
+            mixFmt,
+            NULL
+        );
+        if (FAILED(hr)) goto cleanup;
+        fprintf(stderr, "[WASAPI] Standard Loopback active (%u Hz -> %u Hz).\n", srcRate, targetSampleRate);
+    }
 
     hr = audioClient->GetService(__uuidof(IAudioCaptureClient), (void**)&captureClient);
     if (FAILED(hr)) goto cleanup;
@@ -54,12 +195,17 @@ extern "C" int WasapiRunLoopbackCapture(
 
     {
         std::vector<uint8_t> pcmOut;
+        uint32_t inStride = mixFmt ? mixFmt->nChannels : srcChannels;
+        double ratio = (double)srcRate / (double)targetSampleRate;
+        double pos = 0.0;
+        float prevL = 0.0f, prevR = 0.0f;
+
         while (*runningFlag) {
             UINT32 packetLen = 0;
             hr = captureClient->GetNextPacketSize(&packetLen);
             if (FAILED(hr)) break;
             if (packetLen == 0) {
-                Sleep(5);
+                Sleep(3);
                 continue;
             }
 
@@ -71,38 +217,80 @@ extern "C" int WasapiRunLoopbackCapture(
 
             if (frames > 0 && callback != NULL) {
                 const float* f = (const float*)data;
-                uint32_t channels = mixFmt->nChannels >= 2 ? 2 : 1;
-                if (targetBits == 24) {
-                    pcmOut.resize(frames * 2 * 3);
+                bool silent = (flags & AUDCLNT_BUFFERFLAGS_SILENT) != 0;
+                uint32_t outFrames = (srcRate == targetSampleRate)
+                    ? frames
+                    : (uint32_t)(((double)frames - pos) / ratio);
+                if (outFrames == 0) outFrames = 1;
+
+                size_t bytesPerSample = (targetBits == 24) ? 3 : 2;
+                pcmOut.resize((size_t)outFrames * 2 * bytesPerSample);
+
+                if (srcRate == targetSampleRate) {
                     for (UINT32 i = 0; i < frames; ++i) {
-                        for (uint32_t ch = 0; ch < 2; ++ch) {
-                            float sample = (flags & AUDCLNT_BUFFERFLAGS_SILENT)
-                                ? 0.0f
-                                : f[i * mixFmt->nChannels + (ch < channels ? ch : 0)];
-                            if (sample > 1.0f) sample = 1.0f;
-                            if (sample < -1.0f) sample = -1.0f;
-                            int32_t s24 = (int32_t)(sample * 8388607.0f);
-                            size_t idx = (i * 2 + ch) * 3;
-                            pcmOut[idx + 0] = (uint8_t)(s24 & 0xFF);
-                            pcmOut[idx + 1] = (uint8_t)((s24 >> 8) & 0xFF);
-                            pcmOut[idx + 2] = (uint8_t)((s24 >> 16) & 0xFF);
+                        float l = silent ? 0.0f : f[i * inStride + 0];
+                        float r = silent ? 0.0f : f[i * inStride + (inStride > 1 ? 1 : 0)];
+                        if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
+                        if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
+                        if (targetBits == 24) {
+                            int32_t sl = (int32_t)(l * 8388607.0f);
+                            int32_t sr = (int32_t)(r * 8388607.0f);
+                            size_t idx = (size_t)i * 6;
+                            pcmOut[idx + 0] = (uint8_t)(sl & 0xFF);
+                            pcmOut[idx + 1] = (uint8_t)((sl >> 8) & 0xFF);
+                            pcmOut[idx + 2] = (uint8_t)((sl >> 16) & 0xFF);
+                            pcmOut[idx + 3] = (uint8_t)(sr & 0xFF);
+                            pcmOut[idx + 4] = (uint8_t)((sr >> 8) & 0xFF);
+                            pcmOut[idx + 5] = (uint8_t)((sr >> 16) & 0xFF);
+                        } else {
+                            int16_t* s16 = (int16_t*)pcmOut.data();
+                            s16[i * 2 + 0] = (int16_t)(l * 32767.0f);
+                            s16[i * 2 + 1] = (int16_t)(r * 32767.0f);
                         }
                     }
                 } else {
-                    pcmOut.resize(frames * 2 * 2);
-                    int16_t* s16 = (int16_t*)pcmOut.data();
-                    for (UINT32 i = 0; i < frames; ++i) {
-                        for (uint32_t ch = 0; ch < 2; ++ch) {
-                            float sample = (flags & AUDCLNT_BUFFERFLAGS_SILENT)
-                                ? 0.0f
-                                : f[i * mixFmt->nChannels + (ch < channels ? ch : 0)];
-                            if (sample > 1.0f) sample = 1.0f;
-                            if (sample < -1.0f) sample = -1.0f;
-                            s16[i * 2 + ch] = (int16_t)(sample * 32767.0f);
+                    uint32_t written = 0;
+                    while (pos < (double)frames && written < outFrames) {
+                        int idx0 = (int)pos;
+                        double frac = pos - (double)idx0;
+                        float l0 = silent ? 0.0f : (idx0 < 0 ? prevL : f[idx0 * inStride + 0]);
+                        float r0 = silent ? 0.0f : (idx0 < 0 ? prevR : f[idx0 * inStride + (inStride > 1 ? 1 : 0)]);
+                        int idx1 = (idx0 + 1 < (int)frames) ? (idx0 + 1) : ((int)frames - 1);
+                        float l1 = silent ? 0.0f : f[idx1 * inStride + 0];
+                        float r1 = silent ? 0.0f : f[idx1 * inStride + (inStride > 1 ? 1 : 0)];
+                        float l = (float)(l0 + (l1 - l0) * frac);
+                        float r = (float)(r0 + (r1 - r0) * frac);
+                        if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
+                        if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
+                        if (targetBits == 24) {
+                            int32_t sl = (int32_t)(l * 8388607.0f);
+                            int32_t sr = (int32_t)(r * 8388607.0f);
+                            size_t o = (size_t)written * 6;
+                            pcmOut[o + 0] = (uint8_t)(sl & 0xFF);
+                            pcmOut[o + 1] = (uint8_t)((sl >> 8) & 0xFF);
+                            pcmOut[o + 2] = (uint8_t)((sl >> 16) & 0xFF);
+                            pcmOut[o + 3] = (uint8_t)(sr & 0xFF);
+                            pcmOut[o + 4] = (uint8_t)((sr >> 8) & 0xFF);
+                            pcmOut[o + 5] = (uint8_t)((sr >> 16) & 0xFF);
+                        } else {
+                            int16_t* s16 = (int16_t*)pcmOut.data();
+                            s16[written * 2 + 0] = (int16_t)(l * 32767.0f);
+                            s16[written * 2 + 1] = (int16_t)(r * 32767.0f);
                         }
+                        written++;
+                        pos += ratio;
                     }
+                    pos -= (double)frames;
+                    if (!silent && frames > 0) {
+                        prevL = f[(frames - 1) * inStride + 0];
+                        prevR = f[(frames - 1) * inStride + (inStride > 1 ? 1 : 0)];
+                    }
+                    pcmOut.resize((size_t)written * 2 * bytesPerSample);
                 }
-                callback(pcmOut.data(), (uint32_t)pcmOut.size(), userCtx);
+
+                if (!pcmOut.empty()) {
+                    callback(pcmOut.data(), (uint32_t)pcmOut.size(), userCtx);
+                }
             }
 
             captureClient->ReleaseBuffer(frames);
@@ -111,6 +299,11 @@ extern "C" int WasapiRunLoopbackCapture(
     }
 
 cleanup:
+    if (mutedSpeakers && speakerVol) {
+        speakerVol->SetMute(FALSE, NULL);
+        fprintf(stderr, "[WASAPI] Restored laptop speakers mute state.\n");
+    }
+    if (speakerVol) speakerVol->Release();
     if (mixFmt) CoTaskMemFree(mixFmt);
     if (captureClient) captureClient->Release();
     if (audioClient) audioClient->Release();

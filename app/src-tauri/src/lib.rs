@@ -429,6 +429,13 @@ async fn probe_ldac_dongle(app: AppHandle, state: State<'_, AppState>) -> Result
         .as_mut()
         .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
     let last_log = state.dongle_last_log.lock().clone();
+    if streaming {
+        return Ok(DongleStatus {
+            dongle_found: true,
+            streaming: true,
+            message: last_log.unwrap_or_else(|| "Streaming LDAC via USB Bluetooth dongle".to_string()),
+        });
+    }
     #[cfg(windows)]
     {
         let exe = resolve_bridge_exe(&app)?;
@@ -484,21 +491,38 @@ fn start_ldac_dongle(
         use std::process::Command;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+        let target_mac = if mac.is_empty() || mac == "--" {
+            state.app_settings.lock().last_device.clone()
+        } else {
+            mac
+        };
+        if target_mac.is_empty() || target_mac == "--" {
+            return Err("Connect your earbuds once first so Soundcore Control remembers their Bluetooth address.".to_string());
+        }
+
         let exe = resolve_bridge_exe(&app)?;
         let mut guard = state.dongle_bridge.lock();
         if let Some(mut old) = guard.take() {
+            drop(old.child.stdin.take());
+            for _ in 0..10 {
+                if old.child.try_wait().ok().flatten().is_some() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
             let _ = old.child.kill();
             let _ = old.child.wait();
         }
         let mut child = Command::new(&exe)
             .args([
                 "--mac",
-                &mac,
+                &target_mac,
                 "--quality",
                 &quality,
                 "--rate",
                 &sample_rate_hz.to_string(),
             ])
+            .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
@@ -590,6 +614,14 @@ fn run_dongle_winusb_setup(app: AppHandle, action: String) -> Result<(), String>
 #[tauri::command]
 fn stop_ldac_dongle(state: State<'_, AppState>) -> DongleStatus {
     if let Some(mut session) = state.dongle_bridge.lock().take() {
+        /* Close stdin so soundcore-ldac-bridge exits gracefully and unmutes laptop speakers */
+        drop(session.child.stdin.take());
+        for _ in 0..12 {
+            if session.child.try_wait().ok().flatten().is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let _ = session.child.kill();
         let _ = session.child.wait();
     }

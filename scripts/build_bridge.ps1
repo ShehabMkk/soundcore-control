@@ -25,7 +25,7 @@ $clCmd = "cl.exe /nologo /MD /O2 /W3 /wd4244 /wd4267 /wd4100 /wd4305 /D_32BIT_FI
          "/Fo`"$objDir\\`" /Fe`"$outDir\soundcore-ldac-bridge.exe`" " +
          "`"$bridgeDir\src\main.c`" `"$bridgeDir\src\usb_hci.c`" `"$bridgeDir\src\l2cap_avdtp.c`" `"$bridgeDir\src\wasapi_capture.cpp`" " +
          "`"$libldac\src\ldaclib.c`" `"$libldac\src\ldacBT.c`" " +
-         "/link /LIBPATH:`"$sdkLib\um\x64`" /LIBPATH:`"$sdkLib\ucrt\x64`" winusb.lib setupapi.lib ole32.lib avrt.lib"
+         "/link /LIBPATH:`"$sdkLib\um\x64`" /LIBPATH:`"$sdkLib\ucrt\x64`" winusb.lib setupapi.lib ole32.lib avrt.lib mmdevapi.lib"
 
 Write-Host "=== Compiling soundcore-ldac-bridge.exe (User-Mode WinUSB + libldac) ===" -ForegroundColor Cyan
 cmd /c "call `"$vcvars`" && $clCmd"

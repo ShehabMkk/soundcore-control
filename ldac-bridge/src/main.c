@@ -9,39 +9,104 @@ typedef struct _STREAM_STATE {
     HANDLE_LDAC_BT Ldac;
     uint16_t       Seq;
     uint32_t       Timestamp;
+    uint8_t        PcmAccum[4096];
+    uint32_t       PcmAccumLen;
+    uint32_t       ChunkBytes;     /* Exact 128 stereo samples in bytes (768 for 24-bit, 512 for 16-bit) */
+    uint32_t       SamplesPerFrame;/* 256 for 88.2/96 kHz, 128 for 44.1/48 kHz */
 } STREAM_STATE;
+
+static volatile LONG* g_runningPtr = NULL;
+
+static BOOL WINAPI OnConsoleCtrl(DWORD ctrlType)
+{
+    (void)ctrlType;
+    if (g_runningPtr) {
+        InterlockedExchange(g_runningPtr, 0);
+    }
+    return TRUE;
+}
+
+static DWORD WINAPI StdinWatcherThread(LPVOID param)
+{
+    volatile LONG* running = (volatile LONG*)param;
+    HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
+    if (hIn == INVALID_HANDLE_VALUE || hIn == NULL) return 0;
+    char buf[16];
+    DWORD read = 0;
+    while (*running) {
+        if (!ReadFile(hIn, buf, sizeof(buf), &read, NULL) || read == 0) {
+            /* Parent closed stdin pipe -> graceful shutdown & speaker unmute */
+            InterlockedExchange(running, 0);
+            break;
+        }
+    }
+    return 0;
+}
+
+static DWORD WINAPI HciEventDrainThread(LPVOID param)
+{
+    STREAM_STATE* st = (STREAM_STATE*)param;
+    uint8_t evt[260];
+    ULONG n = 0;
+    while (st->Cfg->Running) {
+        if (UsbHciReadEvent(st->Hci, evt, sizeof(evt), &n, 250) && n >= 2) {
+            if (evt[0] == 0x05) { /* HCI Disconnection Complete */
+                fprintf(stderr, "[HCI] Earbuds disconnected (reason=0x%02X).\n", n >= 6 ? evt[5] : 0);
+                InterlockedExchange(&st->Cfg->Running, 0);
+                break;
+            }
+        }
+    }
+    return 0;
+}
 
 static void OnPcmCaptured(const uint8_t* pcmData, uint32_t byteLen, void* userCtx)
 {
     STREAM_STATE* st = (STREAM_STATE*)userCtx;
     uint8_t outBuf[1024];
-    uint32_t offset = 0;
+    uint32_t srcOff = 0;
 
-    while (offset < byteLen && st->Cfg->Running) {
-        int pcmUsed = 0;
-        int streamBytes = 0;
-        int frameNum = 0;
+    while (srcOff < byteLen && st->Cfg->Running) {
+        uint32_t space = sizeof(st->PcmAccum) - st->PcmAccumLen;
+        uint32_t take = (byteLen - srcOff < space) ? (byteLen - srcOff) : space;
+        memcpy(st->PcmAccum + st->PcmAccumLen, pcmData + srcOff, take);
+        st->PcmAccumLen += take;
+        srcOff += take;
 
-        int res = ldacBT_encode(
-            st->Ldac,
-            (void*)(pcmData + offset),
-            &pcmUsed,
-            outBuf,
-            &streamBytes,
-            &frameNum
-        );
-        if (res != 0 || pcmUsed <= 0) {
-            break;
-        }
-        offset += (uint32_t)pcmUsed;
+        while (st->PcmAccumLen >= st->ChunkBytes && st->Cfg->Running) {
+            int pcmUsed = 0;
+            int streamBytes = 0;
+            int frameNum = 0;
 
-        if (streamBytes > 0 && frameNum > 0) {
-            if (AvdtpSendRtpLdac(st->Hci, st->Seq++, st->Timestamp, (uint8_t)frameNum, outBuf, (uint16_t)streamBytes)) {
-                st->Cfg->PacketsSent++;
-            } else {
-                st->Cfg->PacketsDropped++;
+            int res = ldacBT_encode(
+                st->Ldac,
+                st->PcmAccum,
+                &pcmUsed,
+                outBuf,
+                &streamBytes,
+                &frameNum
+            );
+            if (res != 0 || pcmUsed <= 0) {
+                st->PcmAccumLen = 0;
+                break;
             }
-            st->Timestamp += (uint32_t)(frameNum * 128);
+
+            uint32_t used = (uint32_t)pcmUsed;
+            if (used >= st->PcmAccumLen) {
+                st->PcmAccumLen = 0;
+            } else {
+                memmove(st->PcmAccum, st->PcmAccum + used, st->PcmAccumLen - used);
+                st->PcmAccumLen -= used;
+            }
+
+            if (streamBytes > 0 && frameNum > 0) {
+                if (AvdtpSendRtpLdac(st->Hci, st->Seq++, st->Timestamp, (uint8_t)frameNum, outBuf, (uint16_t)streamBytes)) {
+                    st->Cfg->PacketsSent++;
+                } else {
+                    st->Cfg->PacketsDropped++;
+                }
+                st->Timestamp += (uint32_t)frameNum * st->SamplesPerFrame;
+            }
         }
     }
 }
@@ -91,7 +156,7 @@ int main(int argc, char** argv)
     USB_HCI_CTX hci;
     if (!UsbHciFindAndOpen(&hci)) {
         if (probeOnly) {
-            printf("{\"dongle_found\":false,\"message\":\"No WinUSB Bluetooth dongle found (bind your USB Bluetooth dongle to WinUSB using Zadig)\"}\n");
+            printf("{\"dongle_found\":false,\"message\":\"No WinUSB Bluetooth dongle found (click Setup dongle in Settings)\"}\n");
             return 0;
         }
         fprintf(stderr, "[ERROR] No WinUSB Bluetooth dongle found.\n");
@@ -141,10 +206,26 @@ int main(int argc, char** argv)
     st.Hci = &hci;
     st.Cfg = &cfg;
     st.Ldac = hLdac;
+    st.ChunkBytes = LDACBT_ENC_LSU * 2 * (cfg.BitsPerSample / 8);
+    st.SamplesPerFrame = (cfg.SampleRateHz >= 88200) ? 256 : 128;
 
-    fprintf(stderr, "[BRIDGE] Streaming live Windows audio -> Sony LDAC -> USB Dongle!\n");
+    g_runningPtr = &cfg.Running;
+    SetConsoleCtrlHandler(OnConsoleCtrl, TRUE);
+    HANDLE hStdinThread = CreateThread(NULL, 0, StdinWatcherThread, (LPVOID)&cfg.Running, 0, NULL);
+    HANDLE hEvtThread = CreateThread(NULL, 0, HciEventDrainThread, &st, 0, NULL);
+
+    fprintf(stderr, "[BRIDGE] Streaming live Windows audio -> Sony LDAC (%u Hz, %u-bit) -> USB Dongle!\n",
+        cfg.SampleRateHz, cfg.BitsPerSample);
     WasapiRunLoopbackCapture(cfg.SampleRateHz, cfg.BitsPerSample, &cfg.Running, OnPcmCaptured, &st);
 
+    InterlockedExchange(&cfg.Running, 0);
+    if (hEvtThread) {
+        WaitForSingleObject(hEvtThread, 1000);
+        CloseHandle(hEvtThread);
+    }
+    if (hStdinThread) {
+        CloseHandle(hStdinThread);
+    }
     ldacBT_free_handle(hLdac);
     UsbHciClose(&hci);
     return 0;
