@@ -59,6 +59,7 @@ static bool ParseMac(const char* str, uint8_t out[6])
 int main(int argc, char** argv)
 {
     bool probeOnly = false;
+    bool scanOnly = false;
     BRIDGE_CONFIG cfg;
     memset(&cfg, 0, sizeof(cfg));
     cfg.SampleRateHz = 96000;
@@ -70,6 +71,8 @@ int main(int argc, char** argv)
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--probe") == 0) {
             probeOnly = true;
+        } else if (strcmp(argv[i], "--scan") == 0) {
+            scanOnly = true;
         } else if (strcmp(argv[i], "--mac") == 0 && i + 1 < argc) {
             hasMac = ParseMac(argv[++i], cfg.TargetMac);
         } else if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
@@ -98,6 +101,12 @@ int main(int argc, char** argv)
     if (probeOnly) {
         printf("{\"dongle_found\":true,\"vid\":\"%04X\",\"pid\":\"%04X\",\"message\":\"WinUSB Bluetooth dongle ready (VID_%04X&PID_%04X)\"}\n",
             hci.Vid, hci.Pid, hci.Vid, hci.Pid);
+        UsbHciClose(&hci);
+        return 0;
+    }
+
+    if (scanOnly) {
+        UsbHciScanDevices(&hci);
         UsbHciClose(&hci);
         return 0;
     }

@@ -298,6 +298,174 @@ static void HandlePairingEvent(USB_HCI_CTX* ctx, const uint8_t* evt, ULONG n)
     }
 }
 
+/*
+ * Realtek RTL8761B (VID_0BDA&PID_8771) RAM Firmware Patch Loader (HCI 0xFC6D + 0xFC20).
+ * Automatically locates the official Realtek patch from Windows DriverStore.
+ */
+static bool FindRealtekPatchFile(char* outPath, size_t maxLen)
+{
+    WIN32_FIND_DATAA fd;
+    HANDLE h = FindFirstFileA("C:\\Windows\\System32\\DriverStore\\FileRepository\\rtkfilter.inf_*", &fd);
+    if (h == INVALID_HANDLE_VALUE) return false;
+
+    bool found = false;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            char cand[MAX_PATH];
+            snprintf(cand, sizeof(cand),
+                "C:\\Windows\\System32\\DriverStore\\FileRepository\\%s\\rtl8761b_mp_chip_bt40_fw_asic_rom_patch_new.dll",
+                fd.cFileName);
+            if (GetFileAttributesA(cand) != INVALID_FILE_ATTRIBUTES) {
+                strncpy_s(outPath, maxLen, cand, _TRUNCATE);
+                found = true;
+                break;
+            }
+        }
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    return found;
+}
+
+bool UsbHciLoadRealtekFirmware(USB_HCI_CTX* ctx)
+{
+    if (ctx->Vid != 0x0BDA) return true; /* Only Realtek chips need patch download */
+
+    uint8_t evt[260];
+    ULONG n = 0;
+
+    /* Check current LMP subversion via HCI_Read_Local_Version_Information (0x1001) */
+    if (UsbHciSendCmd(ctx, 0x1001, NULL, 0) && UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 1000) && n >= 14) {
+        uint16_t lmpSubver = (uint16_t)evt[12] | ((uint16_t)evt[13] << 8);
+        if (lmpSubver != 0x8761) {
+            fprintf(stderr, "[RTK] Firmware already patched (LMP subver=0x%04X).\n", lmpSubver);
+            return true;
+        }
+    }
+
+    /* Read ROM version (0xFC6D) */
+    uint8_t romVer = 0;
+    if (!UsbHciSendCmd(ctx, 0xFC6D, NULL, 0) || !UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 1000) || n < 7 || evt[5] != 0) {
+        fprintf(stderr, "[RTK] Failed to read ROM version (0xFC6D).\n");
+        return false;
+    }
+    romVer = evt[6];
+
+    char fwPath[MAX_PATH];
+    if (!FindRealtekPatchFile(fwPath, sizeof(fwPath))) {
+        fprintf(stderr, "[RTK] Could not find rtl8761b firmware patch in Windows DriverStore.\n");
+        return false;
+    }
+
+    FILE* f = NULL;
+    if (fopen_s(&f, fwPath, "rb") != 0 || !f) return false;
+    fseek(f, 0, SEEK_END);
+    long fileSize = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (fileSize < 32 || fileSize > 262144) { fclose(f); return false; }
+
+    uint8_t* raw = (uint8_t*)malloc((size_t)fileSize);
+    if (!raw) { fclose(f); return false; }
+    fread(raw, 1, (size_t)fileSize, f);
+    fclose(f);
+
+    if (memcmp(raw, "Realtech", 8) != 0) {
+        free(raw);
+        return false;
+    }
+
+    uint32_t fwVer = (uint32_t)raw[8] | ((uint32_t)raw[9] << 8) | ((uint32_t)raw[10] << 16) | ((uint32_t)raw[11] << 24);
+    uint16_t numPatches = (uint16_t)raw[12] | ((uint16_t)raw[13] << 8);
+    uint16_t wantChip = (uint16_t)(romVer + 1);
+
+    uint16_t patchLen = 0;
+    uint32_t patchOff = 0;
+    for (uint16_t i = 0; i < numPatches; ++i) {
+        uint16_t chipId = (uint16_t)raw[14 + i * 2] | ((uint16_t)raw[14 + i * 2 + 1] << 8);
+        if (chipId == wantChip) {
+            size_t lenPos = 14 + (size_t)numPatches * 2 + (size_t)i * 2;
+            size_t offPos = 14 + (size_t)numPatches * 4 + (size_t)i * 4;
+            patchLen = (uint16_t)raw[lenPos] | ((uint16_t)raw[lenPos + 1] << 8);
+            patchOff = (uint32_t)raw[offPos] | ((uint32_t)raw[offPos + 1] << 8) |
+                       ((uint32_t)raw[offPos + 2] << 16) | ((uint32_t)raw[offPos + 3] << 24);
+            break;
+        }
+    }
+
+    if (patchLen < 8 || (long)(patchOff + patchLen) > fileSize) {
+        fprintf(stderr, "[RTK] Matching patch for ROM %u not found.\n", romVer);
+        free(raw);
+        return false;
+    }
+
+    uint8_t* patch = (uint8_t*)malloc(patchLen);
+    if (!patch) { free(raw); return false; }
+    memcpy(patch, raw + patchOff, patchLen);
+    /* Realtek requires replacing the last 4 bytes with the firmware version */
+    patch[patchLen - 4] = (uint8_t)(fwVer & 0xFF);
+    patch[patchLen - 3] = (uint8_t)((fwVer >> 8) & 0xFF);
+    patch[patchLen - 2] = (uint8_t)((fwVer >> 16) & 0xFF);
+    patch[patchLen - 1] = (uint8_t)((fwVer >> 24) & 0xFF);
+    free(raw);
+
+    fprintf(stderr, "[RTK] Downloading RTL8761B firmware patch (%u bytes, ROM=%u)...\n", patchLen, romVer);
+    uint32_t sent = 0;
+    uint8_t idx = 0;
+    while (sent < patchLen) {
+        uint32_t rem = patchLen - sent;
+        uint8_t chunkLen = (rem > 252) ? 252 : (uint8_t)rem;
+        bool isLast = (sent + chunkLen >= patchLen);
+        uint8_t cmdBuf[253];
+        cmdBuf[0] = isLast ? (uint8_t)(idx | 0x80) : (uint8_t)(idx & 0x7F);
+        memcpy(cmdBuf + 1, patch + sent, chunkLen);
+
+        if (!UsbHciSendCmd(ctx, 0xFC20, cmdBuf, (uint8_t)(chunkLen + 1))) {
+            free(patch);
+            return false;
+        }
+        /* Wait for Command Complete (0x0E) */
+        for (int tries = 0; tries < 5; ++tries) {
+            if (UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 1000) && n >= 6 && evt[0] == 0x0E) {
+                break;
+            }
+        }
+        sent += chunkLen;
+        idx = (uint8_t)((idx + 1) & 0x7F);
+        if (idx == 0) idx = 1;
+    }
+    free(patch);
+
+    /* Reset after firmware download to activate patched RF radio */
+    UsbHciSendCmd(ctx, 0x0C03, NULL, 0);
+    UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 2000);
+    Sleep(300); /* Allow RTL8761B RF calibration to finish booting */
+    fprintf(stderr, "[RTK] RTL8761B firmware patch active!\n");
+    return true;
+}
+
+void UsbHciScanDevices(USB_HCI_CTX* ctx)
+{
+    uint8_t evt[260];
+    ULONG n = 0;
+    UsbHciSendCmd(ctx, 0x0C03, NULL, 0);
+    UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 1000);
+    UsbHciLoadRealtekFirmware(ctx);
+
+    /* HCI_Inquiry (0x0401): GIAC 9E 8B 33, length=4 (~5.12s), max_responses=10 */
+    uint8_t inq[5] = { 0x33, 0x8B, 0x9E, 0x04, 0x0A };
+    UsbHciSendCmd(ctx, 0x0401, inq, 5);
+    printf("Scanning nearby Bluetooth devices via USB Dongle...\n");
+    for (int i = 0; i < 20; ++i) {
+        if (!UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 500)) continue;
+        if (evt[0] == 0x02 && n >= 9) { /* Inquiry Result */
+            printf("  Found BT device: %02X:%02X:%02X:%02X:%02X:%02X\n",
+                evt[8], evt[7], evt[6], evt[5], evt[4], evt[3]);
+        } else if (evt[0] == 0x01) { /* Inquiry Complete */
+            printf("Scan complete.\n");
+            break;
+        }
+    }
+}
+
 bool UsbHciInitAndConnect(USB_HCI_CTX* ctx, const uint8_t mac[6])
 {
     uint8_t evt[260];
@@ -306,6 +474,9 @@ bool UsbHciInitAndConnect(USB_HCI_CTX* ctx, const uint8_t mac[6])
     /* 1. HCI Reset (0x0C03) */
     if (!UsbHciSendCmd(ctx, 0x0C03, NULL, 0)) return false;
     UsbHciReadEvent(ctx, evt, sizeof(evt), &n, 2000);
+
+    /* 1b. Load Realtek RAM firmware patch if this is an RTL8761B dongle */
+    UsbHciLoadRealtekFirmware(ctx);
 
     /* 2. Set Event Mask (0x0C01) to receive SSP & Pairing events */
     uint8_t mask[8] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x3F };

@@ -60,6 +60,8 @@ bool UsbHciReadEvent(USB_HCI_CTX* ctx, uint8_t* buf, ULONG bufLen, ULONG* outLen
 bool UsbHciSendAcl(USB_HCI_CTX* ctx, uint16_t handle, uint16_t cid, const uint8_t* payload, uint16_t len);
 bool UsbHciReadAcl(USB_HCI_CTX* ctx, uint16_t* outCid, uint8_t* outPayload, uint16_t maxLen, uint16_t* outLen, DWORD timeoutMs);
 bool UsbHciInitAndConnect(USB_HCI_CTX* ctx, const uint8_t mac[6]);
+bool UsbHciLoadRealtekFirmware(USB_HCI_CTX* ctx);
+void UsbHciScanDevices(USB_HCI_CTX* ctx);
 
 /* l2cap_avdtp.c */
 bool AvdtpConnectAndStartLdac(USB_HCI_CTX* ctx, const BRIDGE_CONFIG* cfg);

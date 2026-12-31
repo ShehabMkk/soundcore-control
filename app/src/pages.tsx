@@ -420,7 +420,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.3.3"}
+                : "Current version v0.3.4"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>
