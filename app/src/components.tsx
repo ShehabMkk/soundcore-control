@@ -1,4 +1,6 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { Zap } from "lucide-react";
 import { CODEC_NAMES, MODELS } from "./data";
 import type { AmbientSoundMode, CodecType, SceneMode } from "./types";
@@ -267,5 +269,98 @@ export function CodecDialog({ e, next, onClose }: { e: Earbuds; next: CodecType 
         </button>
       </div>
     </dialog>
+  );
+}
+
+interface AudioLevels {
+  output_volume: number;
+  output_muted: boolean;
+  mic_volume: number;
+  mic_muted: boolean;
+  mic_available: boolean;
+  via_dongle: boolean;
+}
+
+/** Live Volume (LDAC or Windows output) & Microphone level/mute controls. */
+export function AudioMixer({ compact = false }: { compact?: boolean }) {
+  const [levels, setLevels] = useState<AudioLevels | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const load = () =>
+      void invoke<AudioLevels>("get_audio_levels")
+        .then((res) => {
+          if (alive) setLevels(res);
+        })
+        .catch(() => undefined);
+    load();
+    const id = window.setInterval(load, 2500);
+    return () => {
+      alive = false;
+      window.clearInterval(id);
+    };
+  }, []);
+
+  if (!levels) return null;
+
+  const setOut = (volume: number, muted: boolean) => {
+    setLevels((prev) => (prev ? { ...prev, output_volume: volume, output_muted: muted } : prev));
+    void invoke<AudioLevels>("set_output_volume", { volume, muted })
+      .then(setLevels)
+      .catch(() => undefined);
+  };
+
+  const setMic = (volume: number, muted: boolean) => {
+    setLevels((prev) => (prev ? { ...prev, mic_volume: volume, mic_muted: muted } : prev));
+    void invoke<AudioLevels>("set_mic_volume", { volume, muted })
+      .then(setLevels)
+      .catch(() => undefined);
+  };
+
+  return (
+    <div className={compact ? "mixer compact" : "mixer"} role="group" aria-label="Volume and microphone">
+      <div className="mixer-row">
+        <button
+          type="button"
+          className="mixer-btn"
+          aria-label={levels.output_muted ? "Unmute sound" : "Mute sound"}
+          onClick={() => setOut(levels.output_volume, !levels.output_muted)}
+        >
+          {levels.output_muted || levels.output_volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
+        </button>
+        <span className="mixer-label">{levels.via_dongle ? "LDAC" : "Volume"}</span>
+        <input
+          type="range"
+          min={0}
+          max={100}
+          value={levels.output_muted ? 0 : levels.output_volume}
+          aria-label="Output volume"
+          onChange={(ev) => setOut(Number(ev.target.value), false)}
+        />
+        <output className="mixer-val">{levels.output_muted ? "Mute" : `${levels.output_volume}%`}</output>
+      </div>
+      {levels.mic_available && (
+        <div className="mixer-row">
+          <button
+            type="button"
+            className="mixer-btn"
+            aria-label={levels.mic_muted ? "Unmute microphone" : "Mute microphone"}
+            onClick={() => setMic(levels.mic_volume, !levels.mic_muted)}
+          >
+            {levels.mic_muted || levels.mic_volume === 0 ? <MicOff size={16} /> : <Mic size={16} />}
+          </button>
+          <span className="mixer-label">Mic</span>
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={levels.mic_muted ? 0 : levels.mic_volume}
+            aria-label="Microphone volume"
+            onChange={(ev) => setMic(Number(ev.target.value), false)}
+          />
+          <output className="mixer-val">{levels.mic_muted ? "Mute" : `${levels.mic_volume}%`}</output>
+        </div>
+      )}
+    </div>
   );
 }

@@ -2,7 +2,7 @@ import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Bus, Car, House, Plane, TrainFront, Trees } from "lucide-react";
 import { atmosphereFor } from "./atmosphere";
-import { Choice, CodecDialog, DevicePicker, ModeOptions, ModePicker, ModeToggles, Toggle, inertWhen } from "./components";
+import { AudioMixer, Choice, CodecDialog, DevicePicker, ModeOptions, ModePicker, ModeToggles, Toggle, inertWhen } from "./components";
 import {
   BUTTON_ACTIONS,
   CUSTOM_PRESET,
@@ -217,6 +217,7 @@ export function SoundPage({ e }: { e: Earbuds }) {
               </Toggle>
             </div>
           )}
+          <AudioMixer />
         </section>
       </div>
       <CodecDialog e={e} next={asking} onClose={() => setAsking(null)} />
@@ -416,7 +417,7 @@ export function SettingsPage({ e }: { e: Earbuds }) {
                 ? updateInfo.update_available
                   ? `Version v${updateInfo.latest_version} is available (current: v${updateInfo.current_version})`
                   : `You are up to date (v${updateInfo.current_version})`
-                : "Current version v0.3.6"}
+                : "Current version v0.3.7"}
           </p>
         </div>
         <div style={{ display: "flex", gap: 8 }}>

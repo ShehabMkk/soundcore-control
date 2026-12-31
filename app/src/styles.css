@@ -217,3 +217,59 @@ option { color: #111; background: #fff; }
   .tog { border: 1px solid; }
   .tog::after { forced-color-adjust: none; }
 }
+
+/* Live Volume & Microphone mixer (Sound tab & Tray panel) */
+.mixer {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 16px;
+  background: color-mix(in srgb, var(--ink) 8%, transparent);
+}
+.mixer.compact {
+  padding: 8px 12px;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.mixer-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.mixer-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ink) 12%, transparent);
+  color: var(--ink);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+.mixer-btn:hover {
+  background: color-mix(in srgb, var(--ink) 20%, transparent);
+}
+.mixer-label {
+  font-size: 0.85rem;
+  font-weight: 600;
+  min-width: 48px;
+  opacity: 0.88;
+}
+.mixer-row input[type="range"] {
+  flex: 1;
+  accent-color: var(--ink);
+  cursor: pointer;
+  height: 4px;
+}
+.mixer-val {
+  font-size: 0.8rem;
+  font-variant-numeric: tabular-nums;
+  min-width: 36px;
+  text-align: right;
+  opacity: 0.85;
+}

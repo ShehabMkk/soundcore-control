@@ -13,6 +13,11 @@
 #include <stdio.h>
 #include <vector>
 
+extern "C" {
+volatile LONG g_bridgeVolumePct = 100;
+volatile LONG g_bridgeMuted = 0;
+}
+
 /*
  * Completion handler for Windows 11 Process Loopback (ActivateAudioInterfaceAsync).
  * Captures all system audio BEFORE the laptop speaker hardware mute, allowing us
@@ -223,11 +228,15 @@ extern "C" int WasapiRunLoopbackCapture(
 
                 size_t bytesPerSample = (targetBits == 24) ? 3 : 2;
                 pcmOut.resize((size_t)outFrames * 2 * bytesPerSample);
+                float volNorm = (float)InterlockedCompareExchange(&g_bridgeVolumePct, 0, 0) / 100.0f;
+                float gain = InterlockedCompareExchange(&g_bridgeMuted, 0, 0)
+                    ? 0.0f
+                    : (0.45f * volNorm + 0.55f * volNorm * volNorm);
 
                 if (srcRate == targetSampleRate) {
                     for (UINT32 i = 0; i < frames; ++i) {
-                        float l = silent ? 0.0f : f[i * inStride + 0];
-                        float r = silent ? 0.0f : f[i * inStride + (inStride > 1 ? 1 : 0)];
+                        float l = silent ? 0.0f : f[i * inStride + 0] * gain;
+                        float r = silent ? 0.0f : f[i * inStride + (inStride > 1 ? 1 : 0)] * gain;
                         if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
                         if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
                         if (targetBits == 24) {
@@ -256,8 +265,8 @@ extern "C" int WasapiRunLoopbackCapture(
                         int idx1 = (idx0 + 1 < (int)frames) ? (idx0 + 1) : ((int)frames - 1);
                         float l1 = silent ? 0.0f : f[idx1 * inStride + 0];
                         float r1 = silent ? 0.0f : f[idx1 * inStride + (inStride > 1 ? 1 : 0)];
-                        float l = (float)(l0 + (l1 - l0) * frac);
-                        float r = (float)(r0 + (r1 - r0) * frac);
+                        float l = (float)(l0 + (l1 - l0) * frac) * gain;
+                        float r = (float)(r0 + (r1 - r0) * frac) * gain;
                         if (l > 1.0f) l = 1.0f; else if (l < -1.0f) l = -1.0f;
                         if (r > 1.0f) r = 1.0f; else if (r < -1.0f) r = -1.0f;
                         if (targetBits == 24) {

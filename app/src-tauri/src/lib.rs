@@ -1,4 +1,5 @@
 pub mod a3028;
+pub mod audio_ctrl;
 pub mod bluetooth;
 pub mod d1202c;
 pub mod driver_ipc;
@@ -42,6 +43,8 @@ struct AppState {
     dongle_bridge: Mutex<Option<DongleSession>>,
     /// Last status/error line reported by soundcore-ldac-bridge.exe.
     dongle_last_log: std::sync::Arc<Mutex<Option<String>>>,
+    /// Live LDAC dongle output volume (0..=100) and mute state.
+    dongle_volume: Mutex<(u8, bool)>,
 }
 
 /// Without an address, this takes a connected device, and among several the one used last.
@@ -513,6 +516,7 @@ fn start_ldac_dongle(
             let _ = old.child.kill();
             let _ = old.child.wait();
         }
+        let (init_vol, init_muted) = *state.dongle_volume.lock();
         let mut child = Command::new(&exe)
             .args([
                 "--mac",
@@ -521,12 +525,20 @@ fn start_ldac_dongle(
                 &quality,
                 "--rate",
                 &sample_rate_hz.to_string(),
+                "--vol",
+                &init_vol.to_string(),
             ])
             .stdin(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .creation_flags(CREATE_NO_WINDOW)
             .spawn()
             .map_err(|e| format!("Failed to start LDAC dongle bridge: {e}"))?;
+        if init_muted {
+            if let Some(ref mut stdin) = child.stdin {
+                use std::io::Write;
+                let _ = writeln!(stdin, "MUTE 1");
+            }
+        }
 
         let log_slot = state.dongle_last_log.clone();
         *log_slot.lock() = Some("Connecting via USB dongle...".to_string());
@@ -633,6 +645,108 @@ fn stop_ldac_dongle(state: State<'_, AppState>) -> DongleStatus {
 }
 
 #[tauri::command]
+fn get_audio_levels(state: State<'_, AppState>) -> audio_ctrl::AudioLevels {
+    let via_dongle = state
+        .dongle_bridge
+        .lock()
+        .as_mut()
+        .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
+
+    let (output_volume, output_muted) = if via_dongle {
+        *state.dongle_volume.lock()
+    } else {
+        audio_ctrl::get_windows_output_level().unwrap_or((100, false))
+    };
+
+    let (mic_volume, mic_muted, mic_available) = match audio_ctrl::get_windows_mic_level() {
+        Some((v, m)) => (v, m, true),
+        None => (100, false, false),
+    };
+
+    audio_ctrl::AudioLevels {
+        output_volume,
+        output_muted,
+        mic_volume,
+        mic_muted,
+        mic_available,
+        via_dongle,
+    }
+}
+
+#[tauri::command]
+fn set_output_volume(
+    state: State<'_, AppState>,
+    volume: u8,
+    muted: bool,
+) -> audio_ctrl::AudioLevels {
+    let pct = volume.min(100);
+    let mut guard = state.dongle_bridge.lock();
+    let via_dongle = guard
+        .as_mut()
+        .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
+
+    if via_dongle {
+        *state.dongle_volume.lock() = (pct, muted);
+        if let Some(session) = guard.as_mut() {
+            if let Some(ref mut stdin) = session.child.stdin {
+                use std::io::Write;
+                let _ = writeln!(stdin, "VOL {pct}");
+                let _ = writeln!(stdin, "MUTE {}", u8::from(muted));
+                let _ = stdin.flush();
+            }
+        }
+    } else {
+        let _ = audio_ctrl::set_windows_output_level(pct, muted);
+    }
+    drop(guard);
+
+    let (mic_volume, mic_muted, mic_available) = match audio_ctrl::get_windows_mic_level() {
+        Some((v, m)) => (v, m, true),
+        None => (100, false, false),
+    };
+    audio_ctrl::AudioLevels {
+        output_volume: pct,
+        output_muted: muted,
+        mic_volume,
+        mic_muted,
+        mic_available,
+        via_dongle,
+    }
+}
+
+#[tauri::command]
+fn set_mic_volume(
+    state: State<'_, AppState>,
+    volume: u8,
+    muted: bool,
+) -> audio_ctrl::AudioLevels {
+    let pct = volume.min(100);
+    let mic = audio_ctrl::set_windows_mic_level(pct, muted);
+    let via_dongle = state
+        .dongle_bridge
+        .lock()
+        .as_mut()
+        .is_some_and(|s| s.child.try_wait().ok().flatten().is_none());
+    let (output_volume, output_muted) = if via_dongle {
+        *state.dongle_volume.lock()
+    } else {
+        audio_ctrl::get_windows_output_level().unwrap_or((100, false))
+    };
+    let (mic_volume, mic_muted, mic_available) = match mic {
+        Some((v, m)) => (v, m, true),
+        None => (pct, muted, false),
+    };
+    audio_ctrl::AudioLevels {
+        output_volume,
+        output_muted,
+        mic_volume,
+        mic_muted,
+        mic_available,
+        via_dongle,
+    }
+}
+
+#[tauri::command]
 fn open_main_window(app: AppHandle) {
     panel::hide(&app);
     show_main_window(&app);
@@ -723,6 +837,7 @@ pub fn run() {
             auto_connect_paused_until: Mutex::new(None),
             dongle_bridge: Mutex::new(None),
             dongle_last_log: std::sync::Arc::new(Mutex::new(None)),
+            dongle_volume: Mutex::new((100, false)),
         })
         .manage(panel::PanelState::default())
         .on_window_event(|window, event| {
@@ -840,6 +955,9 @@ pub fn run() {
             start_ldac_dongle,
             stop_ldac_dongle,
             run_dongle_winusb_setup,
+            get_audio_levels,
+            set_output_volume,
+            set_mic_volume,
         ])
         .build(tauri::generate_context!())
         .expect("error while running Soundcore Control")

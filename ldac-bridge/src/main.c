@@ -31,13 +31,31 @@ static DWORD WINAPI StdinWatcherThread(LPVOID param)
     volatile LONG* running = (volatile LONG*)param;
     HANDLE hIn = GetStdHandle(STD_INPUT_HANDLE);
     if (hIn == INVALID_HANDLE_VALUE || hIn == NULL) return 0;
-    char buf[16];
+    char line[64];
+    size_t pos = 0;
+    char ch = 0;
     DWORD read = 0;
     while (*running) {
-        if (!ReadFile(hIn, buf, sizeof(buf), &read, NULL) || read == 0) {
+        if (!ReadFile(hIn, &ch, 1, &read, NULL) || read == 0) {
             /* Parent closed stdin pipe -> graceful shutdown & speaker unmute */
             InterlockedExchange(running, 0);
             break;
+        }
+        if (ch == '\n' || ch == '\r') {
+            if (pos > 0) {
+                line[pos] = '\0';
+                int v = 0;
+                if (sscanf_s(line, "VOL %d", &v) == 1) {
+                    if (v < 0) v = 0;
+                    if (v > 100) v = 100;
+                    InterlockedExchange(&g_bridgeVolumePct, (LONG)v);
+                } else if (sscanf_s(line, "MUTE %d", &v) == 1) {
+                    InterlockedExchange(&g_bridgeMuted, v ? 1 : 0);
+                }
+                pos = 0;
+            }
+        } else if (pos + 1 < sizeof(line)) {
+            line[pos++] = ch;
         }
     }
     return 0;
@@ -142,6 +160,11 @@ int main(int argc, char** argv)
             hasMac = ParseMac(argv[++i], cfg.TargetMac);
         } else if (strcmp(argv[i], "--rate") == 0 && i + 1 < argc) {
             cfg.SampleRateHz = (uint32_t)atoi(argv[++i]);
+        } else if (strcmp(argv[i], "--vol") == 0 && i + 1 < argc) {
+            int v = atoi(argv[++i]);
+            if (v < 0) v = 0;
+            if (v > 100) v = 100;
+            InterlockedExchange(&g_bridgeVolumePct, (LONG)v);
         } else if (strcmp(argv[i], "--bits") == 0 && i + 1 < argc) {
             cfg.BitsPerSample = (uint32_t)atoi(argv[++i]);
         } else if (strcmp(argv[i], "--quality") == 0 && i + 1 < argc) {

@@ -77,6 +77,8 @@ void RfcommTunnelStop(void);
 
 /* wasapi_capture.cpp */
 typedef void (*PCM_CALLBACK)(const uint8_t* pcmData, uint32_t byteLen, void* userCtx);
+extern volatile LONG g_bridgeVolumePct; /* 0..100 */
+extern volatile LONG g_bridgeMuted;     /* 0 or 1 */
 int WasapiRunLoopbackCapture(
     uint32_t targetSampleRate,
     uint32_t targetBits,

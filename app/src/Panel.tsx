@@ -1,7 +1,7 @@
 import { useEffect, useLayoutEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { atmosphereFor } from "./atmosphere";
-import { Banner, Battery, DevicePicker, ModeOptions, ModePicker, ModeToggles, inertWhen } from "./components";
+import { AudioMixer, Banner, Battery, DevicePicker, ModeOptions, ModePicker, ModeToggles, inertWhen } from "./components";
 import { CUSTOM_PRESET, MODELS, presetsFor } from "./data";
 import type { Earbuds } from "./useEarbuds";
 import { Waves } from "./Waves";
@@ -39,6 +39,7 @@ export function Panel({ e }: { e: Earbuds }) {
       {connected && <Waves open={air.open} lines={4} width={372} height={84} />}
       <Battery e={e} />
       <Banner e={e} />
+      <AudioMixer compact />
       <div className="controls live" {...inertWhen(!connected)}>
         <ModePicker e={e} />
         <ModeOptions e={e} />
