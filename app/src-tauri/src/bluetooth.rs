@@ -709,8 +709,9 @@ impl EarbudClient {
             return Err(self.unsupported());
         }
         /* Send firmware touch-lock flag AND explicitly disable/re-enable all 8 gestures
-         * so single/double/triple/long taps are guaranteed locked on Liberty 4 NC firmware 08.61. */
+         * with TwsLowBits (0x00/0x11) and 40ms pacing so earbuds never drop a command. */
         self.send_checked(&protocol::cmd_set_touch_lock(enabled))?;
+        std::thread::sleep(std::time::Duration::from_millis(40));
         let b = self.state.buttons;
         let gestures: [(u8, u8, u8); 8] = [
             (0, 2, b.left_single),
@@ -725,6 +726,7 @@ impl EarbudClient {
         for (side, button_id, action_id) in gestures {
             let enable_btn = !enabled && action_id != 0xFF;
             let _ = self.send_checked(&protocol::cmd_set_button_enabled(side, button_id, enable_btn));
+            std::thread::sleep(std::time::Duration::from_millis(40));
         }
         self.state.touch_lock = enabled;
         Ok(self.state.clone())

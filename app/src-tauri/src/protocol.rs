@@ -592,13 +592,16 @@ pub fn cmd_set_equalizer(preset_id: u16, bands_db_tenths: &[i16; 8]) -> Vec<u8> 
     build_outbound_packet(CMD_SET_EQ, &body)
 }
 
-/// Set touch control action: side (0=Left, 1=Right), button_id (2=Single, 0=Double, 5=Triple, 1=Long)
+/// Set touch control action (A3947 TwsLowBits): side (0=Left, 1=Right), button_id (2=Single, 0=Double, 5=Triple, 1=Long)
 pub fn cmd_set_button_action(side: u8, button_id: u8, action_id: u8) -> Vec<u8> {
-    build_outbound_packet(CMD_SET_BUTTON_ACTION, &[side, button_id, action_id])
+    let tws_action = ((action_id & 0x0F) << 4) | (action_id & 0x0F);
+    build_outbound_packet(CMD_SET_BUTTON_ACTION, &[side, button_id, tws_action])
 }
 
+/// Enable/disable touch control gesture (A3947 TwsLowBits: 0x11 = enabled, 0x00 = disabled)
 pub fn cmd_set_button_enabled(side: u8, button_id: u8, enabled: bool) -> Vec<u8> {
-    build_outbound_packet(CMD_SET_BUTTON_ENABLED, &[side, button_id, u8::from(enabled)])
+    let tws_flag = if enabled { 0x11 } else { 0x00 };
+    build_outbound_packet(CMD_SET_BUTTON_ENABLED, &[side, button_id, tws_flag])
 }
 
 pub fn cmd_reset_buttons() -> Vec<u8> {
