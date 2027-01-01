@@ -64,7 +64,7 @@ public:
     }
 };
 
-static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** outClient, uint32_t* outRate, uint32_t* outChannels)
+static bool TryActivateProcessLoopbackAtRate(uint32_t rate, IAudioClient** outClient, uint32_t* outRate, uint32_t* outChannels)
 {
     AUDIOCLIENT_ACTIVATION_PARAMS params = {};
     params.ActivationType = AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK;
@@ -105,7 +105,7 @@ static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** ou
     WAVEFORMATEX wfx = {};
     wfx.wFormatTag = WAVE_FORMAT_IEEE_FLOAT;
     wfx.nChannels = 2;
-    wfx.nSamplesPerSec = 48000;
+    wfx.nSamplesPerSec = rate;
     wfx.wBitsPerSample = 32;
     wfx.nBlockAlign = (wfx.nChannels * wfx.wBitsPerSample) / 8;
     wfx.nAvgBytesPerSec = wfx.nSamplesPerSec * wfx.nBlockAlign;
@@ -120,7 +120,7 @@ static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** ou
         NULL
     );
     if (FAILED(hr)) {
-        fprintf(stderr, "[WASAPI] Process Loopback Initialize failed (hr=0x%08lX)\n", (unsigned long)hr);
+        fprintf(stderr, "[WASAPI] Process Loopback %u Hz rejected (hr=0x%08lX)\n", rate, (unsigned long)hr);
         client->Release();
         return false;
     }
@@ -129,6 +129,18 @@ static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** ou
     *outRate = wfx.nSamplesPerSec;
     *outChannels = 2;
     return true;
+}
+
+static bool TryStartProcessLoopback(uint32_t targetSampleRate, IAudioClient** outClient, uint32_t* outRate, uint32_t* outChannels)
+{
+    /* Try native targetSampleRate (e.g. 96000 Hz) first; fall back to 48000 Hz if Windows rejects it. */
+    if (TryActivateProcessLoopbackAtRate(targetSampleRate, outClient, outRate, outChannels)) {
+        return true;
+    }
+    if (targetSampleRate != 48000) {
+        return TryActivateProcessLoopbackAtRate(48000, outClient, outRate, outChannels);
+    }
+    return false;
 }
 
 extern "C" int WasapiRunLoopbackCapture(
@@ -161,7 +173,13 @@ extern "C" int WasapiRunLoopbackCapture(
 
     /* Try Windows 11 Process Loopback first so we can safely mute laptop speakers! */
     if (TryStartProcessLoopback(targetSampleRate, &audioClient, &srcRate, &srcChannels)) {
-        fprintf(stderr, "[WASAPI] Process Loopback active at %u Hz (muting laptop speakers).\n", srcRate);
+        if (srcRate == targetSampleRate) {
+            fprintf(stderr, "[WASAPI] Process Loopback native %u Hz -> LDAC %u Hz (muting laptop speakers).\n",
+                srcRate, targetSampleRate);
+        } else {
+            fprintf(stderr, "[WASAPI] Process Loopback %u Hz -> LDAC %u Hz (muting laptop speakers).\n",
+                srcRate, targetSampleRate);
+        }
         if (device && SUCCEEDED(device->Activate(__uuidof(IAudioEndpointVolume), CLSCTX_ALL, NULL, (void**)&speakerVol))) {
             if (SUCCEEDED(speakerVol->GetMute(&prevMute)) && !prevMute) {
                 if (SUCCEEDED(speakerVol->SetMute(TRUE, NULL))) {

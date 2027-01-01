@@ -69,6 +69,9 @@ async fn connect_earbuds(
 }
 
 fn remember_device(state: &AppState, connected: &EarbudState) {
+    if !connected.bt_address.contains(':') {
+        return;
+    }
     let mut settings = state.app_settings.lock();
     if settings.last_device != connected.bt_address {
         settings.last_device = connected.bt_address.clone();
@@ -494,12 +497,12 @@ fn start_ldac_dongle(
         use std::process::Command;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-        let target_mac = if mac.is_empty() || mac == "--" {
+        let target_mac = if mac.is_empty() || mac == "--" || !mac.contains(':') {
             state.app_settings.lock().last_device.clone()
         } else {
             mac
         };
-        if target_mac.is_empty() || target_mac == "--" {
+        if target_mac.is_empty() || target_mac == "--" || !target_mac.contains(':') {
             return Err("Connect your earbuds once first so Soundcore Control remembers their Bluetooth address.".to_string());
         }
 
